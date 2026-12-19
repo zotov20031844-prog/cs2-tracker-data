@@ -1,11 +1,13 @@
 """Збирач цін для CS2 Skin Tracker. Запускається щогодини в GitHub Actions.
 
-Завантажує поточні ціни Skinport і Market.CSGO та зберігає їх у папку з даними (гілка `data`):
+Завантажує поточні ціни з багатьох маркетів (лише відкриті джерела без ключів) і зберігає їх у папку з даними (гілка `data`):
   hourly/<market>/<YYYY-MM-DDTHH>.json.gz  — погодинні знімки за останні HOURLY_KEEP_DAYS днів;
   daily/<market>/<YYYY-MM-DD>.json.gz      — знімок на кінець кожного дня (зберігається назавжди);
   index.json                               — список усіх файлів (його читає програма).
 
 Формат файлу: {"ts": unix-час, "market": "...", "fields": [...], "items": {назва: [значення...]}}
+Перше поле завжди "price" — ціна, за яку предмет можна КУПИТИ (найдешевша пропозиція).
+Поле "buy_order" — найвищий ордер на купівлю, тобто скільки дадуть, якщо ПРОДАТИ миттєво.
 
 Запуск:  python collect.py <папка-з-даними>
 """
@@ -66,18 +68,100 @@ def collect_skinport():
 
 
 def collect_csgomarket():
-    data = get_json("https://market.csgo.com/api/v2/prices/USD.json",
-                    {"User-Agent": UA, "Accept-Encoding": "gzip"})
+    headers = {"User-Agent": UA, "Accept-Encoding": "gzip"}
+    data = get_json("https://market.csgo.com/api/v2/prices/USD.json", headers)
     result = {}
     for it in data.get("items") or []:
         name = it.get("market_hash_name")
         price = num(it.get("price"))
         if name and price:
-            result[name] = [price, int(it.get("volume") or 0)]
+            result[name] = [price, int(it.get("volume") or 0), None]
+    # Ордери на купівлю є лише в детальному файлі (по class_instance) — беремо найвищий для назви
+    try:
+        detail = get_json("https://market.csgo.com/api/v2/prices/class_instance/USD.json", headers)
+        for it in (detail.get("items") or {}).values():
+            row = result.get(it.get("market_hash_name"))
+            order = num(it.get("buy_order"))
+            if row is not None and order and (row[2] is None or order > row[2]):
+                row[2] = order
+    except Exception as error:
+        print(f"[УВАГА] csgomarket: ордери на купівлю не отримано: {error}")
+    return ["price", "offers", "buy_order"], result
+
+
+def collect_waxpeer():
+    data = get_json("https://api.waxpeer.com/v1/prices?game=csgo&minified=0", {"User-Agent": UA})
+    result = {}
+    for it in data.get("items") or []:
+        name, price = it.get("name"), it.get("min")
+        if name and price:
+            result[name] = [num(price / 1000), int(it.get("count") or 0)]  # ціни в тисячних долара
     return ["price", "offers"], result
 
 
-COLLECTORS = {"skinport": collect_skinport, "csgomarket": collect_csgomarket}
+def collect_lisskins():
+    data = get_json("https://lis-skins.com/market_export_json/csgo.json", {"User-Agent": UA})
+    result = {}
+    for it in data or []:
+        name, price = it.get("name"), num(it.get("price"))
+        if name and price:
+            result[name] = [price, int(it.get("count") or 0)]
+    return ["price", "offers"], result
+
+
+def collect_lootfarm():
+    data = get_json("https://loot.farm/fullprice.json", {"User-Agent": UA})
+    result = {}
+    for it in data or []:
+        name, price = it.get("name"), it.get("price")
+        if name and price:
+            result[name] = [num(price / 100), int(it.get("have") or 0)]  # ціни в центах
+    return ["price", "offers"], result
+
+
+# Відкриті файли цін від розширення CSGO Trader (prices.csgotrader.app) — без ключів
+CSGOTRADER = "https://prices.csgotrader.app/latest/{}.json"
+
+
+def _price_of(value):
+    """Ціна з запису CSGO Trader: число, {"price": x} або {"starting_at": {"price": x}}."""
+    if isinstance(value, dict):
+        if "price" in value and not isinstance(value["price"], dict):
+            return num(value["price"])
+        return _price_of(value.get("starting_at"))
+    return num(value)
+
+
+def csgotrader_collector(source, with_orders=False):
+    def collect():
+        data = get_json(CSGOTRADER.format(source), {"User-Agent": UA})
+        result = {}
+        for name, value in (data or {}).items():
+            price = _price_of(value.get("starting_at") if isinstance(value, dict) and "starting_at" in value else value)
+            if not price:
+                continue
+            if with_orders:
+                order = value.get("highest_order") if isinstance(value, dict) else None
+                result[name] = [price, _price_of(order) or None]
+            else:
+                result[name] = [price]
+        return (["price", "buy_order"] if with_orders else ["price"]), result
+    return collect
+
+
+COLLECTORS = {
+    "skinport": collect_skinport,
+    "csgomarket": collect_csgomarket,
+    "buff163": csgotrader_collector("buff163", with_orders=True),
+    "csfloat": csgotrader_collector("csfloat", with_orders=True),
+    "c5game": csgotrader_collector("c5game", with_orders=True),
+    "youpin": csgotrader_collector("youpin"),
+    "csgoempire": csgotrader_collector("csgoempire"),
+    "csmoney": csgotrader_collector("csmoney"),
+    "waxpeer": collect_waxpeer,
+    "lisskins": collect_lisskins,
+    "lootfarm": collect_lootfarm,
+}
 
 
 def write_gz(path, payload):
