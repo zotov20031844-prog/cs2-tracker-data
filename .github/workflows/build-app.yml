@@ -1,0 +1,77 @@
+# Збирає програму для Windows: .exe (PyInstaller) + інсталятор (Inno Setup)
+# і кладе CS2SkinTracker-Setup.exe у розділ Releases цього репозиторію.
+name: Build Windows app
+
+on:
+  push:
+    branches: [app]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-build.txt
+
+      - name: Read version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path main.py -Pattern '^APP_VERSION = "(.+)"').Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Build exe (PyInstaller)
+        run: pyinstaller --noconfirm --workpath work --distpath dist build/cs2tracker.spec
+
+      - name: Smoke test (open and close the app)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist\CS2SkinTracker\CS2SkinTracker.exe" -ArgumentList "--selftest" -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "Програма не закрилась за 90 с (ймовірно, помилка запуску)" }
+          if ($p.ExitCode -ne 0) { throw "Програма завершилась з кодом $($p.ExitCode)" }
+          Write-Host "Self-test OK"
+          $size = (Get-ChildItem dist\CS2SkinTracker -Recurse | Measure-Object Length -Sum).Sum / 1MB
+          Write-Host ("Розмір папки програми: {0:N0} МБ" -f $size)
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" build\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          Get-Item dist\CS2SkinTracker-Setup.exe | Format-List Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CS2SkinTracker-Setup
+          path: dist/CS2SkinTracker-Setup.exe
+
+      - name: Publish to Releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v${{ steps.ver.outputs.version }}"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag dist\CS2SkinTracker-Setup.exe --clobber
+          } else {
+            gh release create $tag dist\CS2SkinTracker-Setup.exe --target app --latest `
+              --title "CS2 Skin Tracker $tag" `
+              --notes "Інсталятор для Windows: завантажте CS2SkinTracker-Setup.exe і запустіть."
+          }
+          exit 0
