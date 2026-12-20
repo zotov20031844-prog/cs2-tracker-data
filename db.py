@@ -28,7 +28,10 @@ def get_data_dir():
       писати не можна, а при оновленні програми дані мають лишитись.
     """
     if getattr(sys, "frozen", False):
-        root = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        if sys.platform == "darwin":       # Mac: ~/Library/Application Support/CS2 Skin Tracker
+            root = os.path.expanduser("~/Library/Application Support")
+        else:
+            root = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
         return os.path.join(root, APP_FOLDER, "data")
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 
@@ -53,7 +56,7 @@ def import_legacy_data():
     Повертає шлях, звідки перенесено, або None. Стара папка не змінюється.
     """
     import shutil
-    if not getattr(sys, "frozen", False) or os.path.exists(DB_PATH):
+    if not getattr(sys, "frozen", False) or sys.platform != "win32" or os.path.exists(DB_PATH):
         return None
     sources = legacy_data_dirs()
     if not sources:
@@ -188,6 +191,16 @@ CREATE TABLE IF NOT EXISTS portfolio_snapshots (
     ts          INTEGER NOT NULL
 );
 
+-- Кожен предмет інвентаря Steam окремо (за assetid): коли з'явився і коли отриманий.
+CREATE TABLE IF NOT EXISTS item_assets (
+    assetid          TEXT PRIMARY KEY,
+    market_hash_name TEXT NOT NULL,
+    first_seen       INTEGER NOT NULL,   -- коли програма вперше побачила предмет
+    last_seen        INTEGER NOT NULL,   -- коли востаннє бачила (продані/обміняні зникають)
+    acquired_at      INTEGER,            -- дата отримання (NULL — ще невідома)
+    acquired_source  TEXT                -- seen / steam_lock / history / manual / unknown / seen_late
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -206,6 +219,7 @@ INDEXES = """
 CREATE INDEX IF NOT EXISTS idx_snap_src_name_ts ON price_snapshots(source, market_hash_name, ts);
 CREATE INDEX IF NOT EXISTS idx_snap_src_ts ON price_snapshots(source, ts);
 CREATE INDEX IF NOT EXISTS idx_portfolio_src_ts ON portfolio_snapshots(source, ts);
+CREATE INDEX IF NOT EXISTS idx_assets_name ON item_assets(market_hash_name);
 DROP INDEX IF EXISTS idx_snap_name_ts;
 DROP INDEX IF EXISTS idx_snap_ts;
 """
@@ -694,19 +708,30 @@ def _ensure_item(conn, name, icon_url=None):
     )
 
 
+ASSETS_STARTED_KEY = "assets_tracking_started"
+LAST_INVENTORY_KEY = "inventory_last_load"
+LATE_AFTER = 2 * DAY     # якщо інвентар не завантажувався довше — дата «побачили» неточна
+ASSET_FORGET = 60 * DAY  # предмети, яких немає в інвентарі 60 днів, забуваємо
+
+
 def replace_steam_items(inventory):
     """Замінити предмети зі Steam новим списком.
 
     Ціни купівлі, які ви вже вписали, зберігаються (за назвою предмета).
     Предмети, додані вручну, не чіпаються.
+    Кожен предмет (assetid) запам'ятовується окремо — так видно, коли він з'явився в інвентарі.
     """
     now = int(time.time())
+    started = get_setting(ASSETS_STARTED_KEY)
+    last_load = float(get_setting(LAST_INVENTORY_KEY) or 0)
+    late = bool(started) and now - last_load > LATE_AFTER
     with closing(connect()) as conn:
         with conn:
             old = conn.execute(
                 "SELECT market_hash_name, buy_price, added_at FROM my_items WHERE source = 'steam'"
             ).fetchall()
             old_by_name = {r["market_hash_name"]: r for r in old}
+            known = {r["assetid"]: dict(r) for r in conn.execute("SELECT * FROM item_assets")}
             conn.execute("DELETE FROM my_items WHERE source = 'steam'")
             for entry in inventory:
                 name = entry["market_hash_name"]
@@ -721,7 +746,229 @@ def replace_steam_items(inventory):
                      previous["buy_price"] if previous else None,
                      previous["added_at"] if previous else now),
                 )
+                for asset in entry.get("assets") or []:
+                    assetid, hint = asset["assetid"], asset.get("hint")
+                    row = known.get(assetid)
+                    if row is None:
+                        if hint:
+                            acquired, source = hint, "steam_lock"
+                        elif not started:
+                            acquired, source = None, "unknown"      # перше завантаження
+                        elif late:
+                            acquired, source = now, "seen_late"
+                        else:
+                            acquired, source = now, "seen"
+                        conn.execute("INSERT INTO item_assets VALUES(?, ?, ?, ?, ?, ?)",
+                                     (assetid, name, now, now, acquired, source))
+                    else:
+                        conn.execute("UPDATE item_assets SET last_seen = ? WHERE assetid = ?",
+                                     (now, assetid))
+                        if hint and row["acquired_source"] in ("unknown", "seen_late"):
+                            conn.execute("UPDATE item_assets SET acquired_at = ?, acquired_source = "
+                                         "'steam_lock' WHERE assetid = ?", (hint, assetid))
+            conn.execute("DELETE FROM item_assets WHERE last_seen < ?", (now - ASSET_FORGET,))
+    set_setting(ASSETS_STARTED_KEY, now if not started else started)
+    set_setting(LAST_INVENTORY_KEY, now)
     return len(inventory)
+
+
+def _current_assets(conn):
+    """Предмети, які були в останньому завантаженому інвентарі."""
+    last = conn.execute("SELECT MAX(last_seen) AS t FROM item_assets").fetchone()["t"]
+    if not last:
+        return []
+    return [dict(r) for r in conn.execute(
+        "SELECT * FROM item_assets WHERE last_seen >= ? ORDER BY market_hash_name, first_seen",
+        (last - 3600,))]
+
+
+def get_undated_assets():
+    """Назва -> скільки предметів без точної дати отримання (для «Історії інвентаря» Steam)."""
+    with closing(connect()) as conn:
+        assets = _current_assets(conn)
+    result = {}
+    for a in assets:
+        if a["acquired_source"] in ("unknown", "seen_late"):
+            result[a["market_hash_name"]] = result.get(a["market_hash_name"], 0) + 1
+    return result
+
+
+def apply_history_events(events):
+    """Розставити дати з «Історії інвентаря» (список (час, назва), новіші спершу).
+
+    Для кожної назви беремо стільки останніх «+», скільки таких предметів зараз є.
+    Події, що вже відповідають предметам з відомою датою, пропускаємо.
+    """
+    by_name = {}
+    for ts, name in events:
+        by_name.setdefault(name, []).append(ts)
+    updated = 0
+    with closing(connect()) as conn:
+        with conn:
+            assets = _current_assets(conn)
+            groups = {}
+            for a in assets:
+                groups.setdefault(a["market_hash_name"], []).append(a)
+            for name, items in groups.items():
+                times = sorted(by_name.get(name, []), reverse=True)[:len(items)]
+                if not times:
+                    continue
+                undated = [a for a in items if a["acquired_source"] in ("unknown", "seen_late")]
+                if not undated:
+                    continue
+                for a in items:          # події, що вже «зайняті» предметами з відомою датою
+                    if a in undated or not a["acquired_at"]:
+                        continue
+                    close = [t for t in times if abs(t - a["acquired_at"]) <= 3 * DAY]
+                    if close:
+                        times.remove(min(close, key=lambda t: abs(t - a["acquired_at"])))
+                # новіші предмети (пізніше побачені) отримують новіші дати
+                undated.sort(key=lambda a: -a["first_seen"])
+                for a, ts in zip(undated, times):
+                    if a["acquired_source"] == "seen_late" and ts > a["first_seen"]:
+                        continue
+                    conn.execute("UPDATE item_assets SET acquired_at = ?, acquired_source = 'history' "
+                                 "WHERE assetid = ?", (ts, a["assetid"]))
+                    updated += 1
+    return updated
+
+
+def set_acquired_date(item_id, ts):
+    """Вписати дату отримання вручну (для всіх таких предметів у рядку)."""
+    with closing(connect()) as conn:
+        with conn:
+            row = conn.execute("SELECT market_hash_name, source FROM my_items WHERE id = ?",
+                               (item_id,)).fetchone()
+            if not row:
+                return
+            if row["source"] == "manual":
+                conn.execute("UPDATE my_items SET added_at = ? WHERE id = ?", (int(ts), item_id))
+            else:
+                conn.execute("UPDATE item_assets SET acquired_at = ?, acquired_source = 'manual' "
+                             "WHERE market_hash_name = ?", (int(ts), row["market_hash_name"]))
+
+
+def get_ext_history_any(source, name):
+    """Збережена історія CSFloat / DMarket будь-якої давності (або [])."""
+    import json
+    with closing(connect()) as conn:
+        row = conn.execute("SELECT data FROM ext_history WHERE source = ? AND market_hash_name = ?",
+                           (source, name)).fetchone()
+    return [tuple(p) for p in json.loads(row["data"])] if row else []
+
+
+def price_at(conn, name, ts, market):
+    """Ціна предмета на певну дату: (ціна, звідки) або (None, None).
+
+    Спершу — власні знімки вибраного маркету (±2 дні), потім інших маркетів,
+    потім середня ціна продажів CSFloat за той день (історія з 2020 року).
+    """
+    window = 2 * DAY
+    for where, args, label in (("source = ?", (market,), MARKETS.get(market, market)),
+                               ("1 = 1", (), "знімки інших маркетів")):
+        row = conn.execute(
+            f"SELECT price FROM price_snapshots WHERE market_hash_name = ? AND {where} "
+            "AND price IS NOT NULL AND ts BETWEEN ? AND ? ORDER BY ABS(ts - ?) LIMIT 1",
+            (name, *args, ts - window, ts + window, ts)).fetchone()
+        if row:
+            return row["price"], label
+    best = None
+    for point_ts, price in get_ext_history_any("csfloat", name):
+        if price is None:
+            continue
+        gap = abs(point_ts - ts)
+        if gap <= 4 * DAY and (best is None or gap < best[0]):
+            best = (gap, price)
+    if best:
+        return best[1], "CSFloat, середня ціна продажів того дня"
+    return None, None
+
+
+def names_without_acquired_price(market):
+    """Назви моїх предметів з відомою датою отримання, для яких ще немає ціни на ту дату."""
+    result = []
+    for item in get_my_items(market):
+        if item.get("held_since") and item.get("since_before") is None and not item.get("junk"):
+            result.append(item["market_hash_name"])
+    return result
+
+
+def get_sparklines(names, market, days=30, points=40):
+    """Назва -> список цін для міні-графіка (останні days днів, не більше points точок).
+
+    Якщо власних знімків мало — береться історія CSFloat (якщо вже завантажена).
+    """
+    since = int(time.time()) - days * DAY
+    result = {}
+    names = list(names)
+    with closing(connect()) as conn:
+        for start in range(0, len(names), 400):
+            chunk = names[start:start + 400]
+            marks = ",".join("?" * len(chunk))
+            rows = conn.execute(
+                f"SELECT market_hash_name, ts, price FROM price_snapshots WHERE source = ? "
+                f"AND market_hash_name IN ({marks}) AND ts >= ? AND price IS NOT NULL ORDER BY ts",
+                (market, *chunk, since)).fetchall()
+            for r in rows:
+                result.setdefault(r["market_hash_name"], []).append((r["ts"], r["price"]))
+    out = {}
+    for name in names:
+        series = result.get(name) or []
+        if len(series) < 3 or series[-1][0] - series[0][0] < 2 * DAY:
+            ext = [p for p in get_ext_history_any("csfloat", name) if p[0] >= since and p[1]]
+            if len(ext) >= 3:
+                series = ext
+        if len(series) < 2:
+            continue
+        # рівномірно проріджуємо до points точок (по часу)
+        first, last = series[0][0], series[-1][0]
+        step = max((last - first) / points, 1)
+        buckets = {}
+        for ts, price in series:
+            buckets[int((ts - first) / step)] = price
+        out[name] = [buckets[k] for k in sorted(buckets)]
+    return out
+
+
+def get_icon_urls():
+    """Назва -> icon_url для всіх предметів, у яких є картинка."""
+    with closing(connect()) as conn:
+        return {r[0]: r[1] for r in conn.execute(
+            "SELECT market_hash_name, icon_url FROM items WHERE icon_url IS NOT NULL AND icon_url != ''")}
+
+
+def import_images(payload):
+    """Картинки з GitHub-збирача: заповнити icon_url тим предметам, у яких його ще немає."""
+    images = payload.get("items") or {}
+    with closing(connect()) as conn:
+        with conn:
+            missing = [r[0] for r in conn.execute(
+                "SELECT market_hash_name FROM items WHERE icon_url IS NULL OR icon_url = ''")]
+            rows = []
+            for name in missing:
+                key = image_key(name, images)
+                if key:
+                    rows.append((key, name))
+            conn.executemany("UPDATE items SET icon_url = ? WHERE market_hash_name = ?", rows)
+    return len(rows)
+
+
+def image_key(name, images):
+    """Знайти картинку для назви: точний збіг або та сама модель без StatTrak / Souvenir / фази."""
+    if name in images:
+        return images[name]
+    simple = name.replace("StatTrak™ ", "").replace("Souvenir ", "")
+    if simple in images:
+        return images[simple]
+    import re
+    simple = re.sub(r" Phase \d| (Ruby|Sapphire|Black Pearl|Emerald)(?= \()", "", simple)
+    if simple in images:
+        return images[simple]
+    base = re.sub(r" \((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$", "", simple)
+    for wear in ("Factory New", "Minimal Wear", "Field-Tested", "Well-Worn", "Battle-Scarred"):
+        if f"{base} ({wear})" in images:
+            return images[f"{base} ({wear})"]
+    return images.get(base)
 
 
 def add_manual_item(name, quantity, buy_price=None):
@@ -768,6 +1015,21 @@ def get_my_items(market="skinport"):
     market_rows = {r["market_hash_name"]: r for r in get_market_rows(market)}
     best_sell = get_best_sell_prices({r["market_hash_name"] for r in mine})
     min_track = track_min_price()
+    with closing(connect()) as conn:
+        assets_by_name = {}
+        for a in _current_assets(conn):
+            assets_by_name.setdefault(a["market_hash_name"], []).append(a)
+        price_cache = {}
+
+        def price_then(name, ts):
+            key = (name, int(ts // DAY))
+            if key not in price_cache:
+                price_cache[key] = price_at(conn, name, ts, market)
+            return price_cache[key]
+
+        held = {}
+        for r in mine:
+            held[r["id"]] = _held_info(r, assets_by_name.get(r["market_hash_name"], []), price_then)
 
     result = []
     for r in mine:
@@ -786,6 +1048,13 @@ def get_my_items(market="skinport"):
         item["sell_now"] = sell              # найвищий ордер на купівлю серед усіх маркетів
         item["sell_now_market"] = sell_market
         item["sell_now_value"] = sell * qty if sell is not None else None
+        item.update(held.get(r["id"], {}))
+        if item.get("since_before") is not None and price is not None:
+            item["since_after"] = price
+            item["since_change"] = percent_change(price, item["since_before"])
+        else:
+            item["since_after"] = None
+            item["since_change"] = None
         if price is not None and r["buy_price"]:
             item["profit"] = (price - r["buy_price"]) * qty
             item["profit_pct"] = percent_change(price, r["buy_price"])
@@ -795,6 +1064,40 @@ def get_my_items(market="skinport"):
         result.append(item)
     result.sort(key=lambda x: (x["junk"], -(x["value"] or 0)))
     return result
+
+
+def _held_info(row, assets, price_then):
+    """Скільки предмет у вас і яка була ціна, коли ви його отримали.
+
+    held_since  — дата отримання (найраніша, якщо однакових предметів кілька);
+    held_exact  — чи дата точна (False — відомо лише, що предмет є «не пізніше ніж»);
+    held_source — звідки дата; since_before — середня ціна за 1 шт. на дату отримання.
+    """
+    if row["source"] == "manual":
+        dates = [(row["added_at"], "manual")]
+    else:
+        dates = [(a["acquired_at"] or a["first_seen"],
+                  a["acquired_source"] if a["acquired_at"] else "unknown") for a in assets]
+    if not dates:
+        return {"held_since": None, "held_exact": False, "held_source": None,
+                "since_before": None, "since_source": None, "held_count": 0}
+    exact = all(src not in ("unknown", "seen_late") for _, src in dates)
+    prices = []
+    label = None
+    for ts, src in dates:
+        if row["buy_price"]:
+            prices.append(row["buy_price"])
+            label = "ваша ціна купівлі"
+            continue
+        price, where = price_then(row["market_hash_name"], ts)
+        if price is not None:
+            prices.append(price)
+            label = label or where
+    before = sum(prices) / len(prices) if prices and len(prices) == len(dates) else None
+    sources = {src for _, src in dates}
+    return {"held_since": min(ts for ts, _ in dates), "held_exact": exact,
+            "held_source": sources.pop() if len(sources) == 1 else "mixed",
+            "since_before": before, "since_source": label, "held_count": len(dates)}
 
 
 def get_portfolio_summary(items):

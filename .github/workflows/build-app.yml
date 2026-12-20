@@ -1,6 +1,6 @@
-# Збирає програму для Windows: .exe (PyInstaller) + інсталятор (Inno Setup)
-# і кладе CS2SkinTracker-Setup.exe у розділ Releases цього репозиторію.
-name: Build Windows app
+# Збирає програму: Windows (.exe + інсталятор Inno Setup) і macOS (.dmg для Apple Silicon та Intel)
+# і кладе файли в розділ Releases цього репозиторію.
+name: Build app
 
 on:
   push:
@@ -11,31 +11,26 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  windows:
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-build.txt
-
       - name: Read version
         id: ver
         shell: pwsh
         run: |
           $v = (Select-String -Path main.py -Pattern '^APP_VERSION = "(.+)"').Matches[0].Groups[1].Value
           "version=$v" >> $env:GITHUB_OUTPUT
-
       - name: Build exe (PyInstaller)
         run: pyinstaller --noconfirm --workpath work --distpath dist build/cs2tracker.spec
-
       - name: Smoke test (open and close the app)
         shell: pwsh
         run: |
@@ -43,9 +38,6 @@ jobs:
           if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "Програма не закрилась за 90 с (ймовірно, помилка запуску)" }
           if ($p.ExitCode -ne 0) { throw "Програма завершилась з кодом $($p.ExitCode)" }
           Write-Host "Self-test OK"
-          $size = (Get-ChildItem dist\CS2SkinTracker -Recurse | Measure-Object Length -Sum).Sum / 1MB
-          Write-Host ("Розмір папки програми: {0:N0} МБ" -f $size)
-
       - name: Build installer (Inno Setup)
         shell: pwsh
         run: |
@@ -53,25 +45,77 @@ jobs:
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
           & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" build\installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
-          Get-Item dist\CS2SkinTracker-Setup.exe | Format-List Name, Length
-
       - uses: actions/upload-artifact@v4
         with:
-          name: CS2SkinTracker-Setup
+          name: windows
           path: dist/CS2SkinTracker-Setup.exe
 
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            label: AppleSilicon
+          - runner: macos-15-intel
+            label: Intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-build.txt
+      - name: Build app (PyInstaller)
+        run: pyinstaller --noconfirm --workpath work --distpath dist build/cs2tracker.spec
+      - name: Sign ad-hoc (без платного сертифіката Apple)
+        run: codesign --force --deep --sign - "dist/CS2 Skin Tracker.app"
+      - name: Smoke test (open and close the app)
+        run: |
+          "dist/CS2 Skin Tracker.app/Contents/MacOS/CS2SkinTracker" --selftest &
+          pid=$!
+          for i in $(seq 1 90); do
+            if ! kill -0 $pid 2>/dev/null; then wait $pid; code=$?; echo "exit=$code"; exit $code; fi
+            sleep 1
+          done
+          kill $pid; echo "Програма не закрилась за 90 с"; exit 1
+      - name: Make .dmg
+        run: |
+          mkdir -p dmg
+          cp -R "dist/CS2 Skin Tracker.app" dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "CS2 Skin Tracker" -srcfolder dmg -ov -format UDZO \
+            "dist/CS2SkinTracker-Mac-${{ matrix.label }}.dmg"
+          ls -la dist/*.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-${{ matrix.label }}
+          path: dist/CS2SkinTracker-Mac-${{ matrix.label }}.dmg
+
+  release:
+    needs: [windows, mac]
+    if: ${{ always() && needs.windows.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
       - name: Publish to Releases
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "v${{ steps.ver.outputs.version }}"
-          gh release view $tag 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag dist\CS2SkinTracker-Setup.exe --clobber
-          } else {
-            gh release create $tag dist\CS2SkinTracker-Setup.exe --target app --latest `
-              --title "CS2 Skin Tracker $tag" `
-              --notes "Інсталятор для Windows: завантажте CS2SkinTracker-Setup.exe і запустіть."
-          }
-          exit 0
+          ls -la out
+          v=$(grep -oP '^APP_VERSION = "\K[^"]+' main.py)
+          tag="v$v"
+          notes="Windows: CS2SkinTracker-Setup.exe. Mac: CS2SkinTracker-Mac-AppleSilicon.dmg (M1–M4) або CS2SkinTracker-Mac-Intel.dmg."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" out/* --clobber
+          else
+            gh release create "$tag" out/* --target app --latest --title "CS2 Skin Tracker $tag" --notes "$notes"
+          fi

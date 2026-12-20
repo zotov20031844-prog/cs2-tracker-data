@@ -1,10 +1,17 @@
 # -*- mode: python ; coding: utf-8 -*-
-# Опис збірки PyInstaller.  Запуск з кореня проєкту:
-#     pyinstaller --noconfirm build/cs2tracker.spec
-# Результат: dist/CS2SkinTracker/CS2SkinTracker.exe (+ бібліотеки поруч)
+# Опис збірки PyInstaller (Windows і macOS).  Запуск з кореня проєкту:
+#     pyinstaller --noconfirm --workpath work --distpath dist build/cs2tracker.spec
+# Windows: dist/CS2SkinTracker/CS2SkinTracker.exe (+ бібліотеки поруч)
+# macOS:   dist/CS2 Skin Tracker.app
 import os
+import re
+import sys
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
+IS_MAC = sys.platform == "darwin"
+with open(os.path.join(ROOT, "main.py"), encoding="utf-8") as f:
+    VERSION = re.search(r'^APP_VERSION = "(.+)"', f.read(), re.M).group(1)
+ICON = os.path.join(ROOT, "assets", "app.png" if IS_MAC else "app.ico")
 
 a = Analysis(
     [os.path.join(ROOT, "main.py")],
@@ -24,7 +31,23 @@ exe = EXE(
     exclude_binaries=True,
     name="CS2SkinTracker",
     console=False,                       # без чорного вікна консолі
-    icon=os.path.join(ROOT, "assets", "app.ico"),
+    icon=ICON,
     upx=False,
+    argv_emulation=False,
 )
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="CS2SkinTracker")
+
+if IS_MAC:
+    app = BUNDLE(
+        coll,
+        name="CS2 Skin Tracker.app",
+        icon=ICON,
+        bundle_identifier="ua.dezo.cs2skintracker",
+        version=VERSION,
+        info_plist={
+            "CFBundleDisplayName": "CS2 Skin Tracker",
+            "CFBundleShortVersionString": VERSION,
+            "NSHighResolutionCapable": True,
+            "LSMinimumSystemVersion": "11.0",
+        },
+    )

@@ -4,6 +4,9 @@
 Колір використовується лише там, де він щось означає: зелений — ріст, червоний — падіння.
 Усі кольори зібрані тут, щоб інші файли брали їх звідси, а не вписували самі.
 """
+import re
+import sys
+
 import pyqtgraph as pg
 from PySide6.QtGui import QColor, QFont, QPalette
 
@@ -34,8 +37,11 @@ MARKET_COLORS = {
 }
 PORTFOLIO_LINE = TEXT
 
-FONT_FAMILY = "Segoe UI"
-MONO_FAMILY = "Consolas"
+IS_MAC = sys.platform == "darwin"
+FONT_FAMILY = "Helvetica Neue" if IS_MAC else "Segoe UI"
+MONO_FAMILY = "Menlo" if IS_MAC else "Consolas"
+# На Mac «пункт» шрифту дрібніший, ніж на Windows (72 проти 96 точок на дюйм) — збільшуємо
+FONT_SCALE = 1.3 if IS_MAC else 1.0
 
 STYLESHEET = f"""
 QWidget {{ font-family: "{FONT_FAMILY}"; font-size: 10pt; color: {TEXT}; }}
@@ -135,7 +141,7 @@ QMessageBox {{ background: {SURFACE}; }}
 def apply_dark_theme(app):
     """Увімкнути тему для всієї програми."""
     app.setStyle("Fusion")
-    app.setFont(QFont(FONT_FAMILY, 10))
+    app.setFont(QFont(FONT_FAMILY, round(10 * FONT_SCALE)))
     palette = QPalette()
     palette.setColor(QPalette.Window, QColor(BG))
     palette.setColor(QPalette.WindowText, QColor(TEXT))
@@ -154,8 +160,15 @@ def apply_dark_theme(app):
     palette.setColor(QPalette.Disabled, QPalette.Text, QColor("#66645f"))
     palette.setColor(QPalette.Disabled, QPalette.ButtonText, QColor("#66645f"))
     app.setPalette(palette)
-    app.setStyleSheet(STYLESHEET)
+    app.setStyleSheet(scaled_css(STYLESHEET))
     pg.setConfigOptions(antialias=True, background=SURFACE, foreground=TEXT_2)
+
+
+def scaled_css(css):
+    """Розміри шрифтів у стилях: на Mac трохи більші, щоб текст виглядав як на Windows."""
+    if FONT_SCALE == 1.0:
+        return css
+    return re.sub(r"(\d+(?:\.\d+)?)pt", lambda m: f"{float(m.group(1)) * FONT_SCALE:.1f}pt", css)
 
 
 def style_plot(plot):

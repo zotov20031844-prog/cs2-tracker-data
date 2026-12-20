@@ -1,5 +1,5 @@
 """Вкладка "Ринок": таблиця всіх скінів із пошуком, фільтрами та сортуванням."""
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, QTimer
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSize, QSortFilterProxyModel, Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QPushButton, QSpinBox,
@@ -8,21 +8,26 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QHB
 import currency
 import db
 from ui.chart_window import show_chart
+from ui.widgets import (PHOTO_ROLE, SPARK_ROLE, IconCache, ItemPanel, PhotoDelegate, SellPanel,
+                        SparklineDelegate, schedule_once)
 from ui.theme import GREEN, MUTED, RED
 
 # (заголовок колонки, ключ у словнику рядка, тип значення)
 COLUMNS = [
+    ("", "icon_url", "photo"),
     ("Назва", "market_hash_name", "text"),
     ("Тип", "category", "text"),
     ("Ціна", "price", "money"),
     ("Зміна 24 год", "change_24h", "percent"),
     ("Зміна 7 днів", "change_7d", "percent"),
     ("Зміна 30 днів", "change_30d", "percent"),
+    ("Тренд 30 днів", "trend", "spark"),
     ("Продажі 24 год", "volume_24h", "int"),
     ("Пропозицій", "quantity", "int"),
     ("Продати одразу", "buy_order", "money"),
 ]
-COL_VOLUME, COL_OFFERS, COL_SELL = 6, 7, 8
+COL_PHOTO, COL_NAME, COL_TYPE = 0, 1, 2
+COL_TREND, COL_VOLUME, COL_OFFERS, COL_SELL = 7, 8, 9, 10
 
 # Підказки для інших маркетів (там немає історії продажів — зміни рахуються з власних знімків)
 CSGO_TIPS = {
@@ -67,11 +72,38 @@ class MarketModel(QAbstractTableModel):
         super().__init__(parent)
         self.rows = []
         self.market = "skinport"
+        self.sparks = {}          # назва -> ціни для міні-графіка (None — даних немає)
+        self.spark_queue = set()
+        self.row_of = {}
+
+    def request_spark(self, name):
+        self.spark_queue.add(name)
+        schedule_once(self, "_spark_timer", 60, self.load_sparks)
+
+    def load_sparks(self):
+        names = list(self.spark_queue)[:300]
+        self.spark_queue.difference_update(names)
+        if not names:
+            return
+        found = db.get_sparklines(names, self.market)
+        for name in names:
+            self.sparks[name] = found.get(name)
+        rows = [self.row_of[n] for n in names if n in self.row_of]
+        if rows:
+            self.dataChanged.emit(self.index(min(rows), COL_TREND), self.index(max(rows), COL_TREND))
+        if self.spark_queue:
+            schedule_once(self, "_spark_timer", 60, self.load_sparks)
 
     def set_rows(self, rows):
         self.beginResetModel()
         self.rows = rows
+        self.sparks = {}
+        self.spark_queue = set()
+        self.row_of = {r["market_hash_name"]: i for i, r in enumerate(rows)}
         self.endResetModel()
+
+    def _reindex(self):
+        self.row_of = {r["market_hash_name"]: i for i, r in enumerate(self.rows)}
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.rows)
@@ -95,6 +127,18 @@ class MarketModel(QAbstractTableModel):
             return None
         row = self.rows[index.row()]
         _, key, kind = COLUMNS[index.column()]
+        if kind == "photo":
+            return row.get("icon_url") if role == PHOTO_ROLE else None
+        if kind == "spark":
+            if role == SPARK_ROLE:
+                name = row["market_hash_name"]
+                if name not in self.sparks:
+                    self.request_spark(name)
+                    return None
+                return self.sparks[name]
+            if role == Qt.ToolTipRole:
+                return "Як змінювалась ціна за 30 днів. Подвійний клік — повний графік."
+            return None
         value = row.get(key)
 
         if role == Qt.DisplayRole:
@@ -119,12 +163,15 @@ class MarketModel(QAbstractTableModel):
     def sort(self, column, order=Qt.AscendingOrder):
         _, key, kind = COLUMNS[column]
         descending = order == Qt.DescendingOrder
+        if kind in ("photo", "spark"):
+            return
 
         if kind == "text":
             def sort_key(r):
                 return (r.get(key) or "").lower()
             self.beginResetModel()
             self.rows.sort(key=sort_key, reverse=descending)
+            self._reindex()
             self.endResetModel()
             return
 
@@ -134,6 +181,7 @@ class MarketModel(QAbstractTableModel):
         with_value.sort(key=lambda r: r[key], reverse=descending)
         self.beginResetModel()
         self.rows = with_value + without_value
+        self._reindex()
         self.endResetModel()
 
 
@@ -243,14 +291,22 @@ class MarketTab(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(32)
+        self.table.verticalHeader().setDefaultSectionSize(48)
         self.table.setShowGrid(False)
+        self.table.setItemDelegateForColumn(COL_PHOTO, PhotoDelegate(self.table, QSize(56, 40)))
+        self.table.setItemDelegateForColumn(COL_TREND, SparklineDelegate(self.table))
         header = self.table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.Stretch)
-        for col in range(1, len(COLUMNS)):
-            header.setSectionResizeMode(col, QHeaderView.Interactive)
-            self.table.setColumnWidth(col, 120)
-        self.table.setColumnWidth(1, 130)
+        header.setSectionResizeMode(COL_NAME, QHeaderView.Stretch)
+        for col in range(len(COLUMNS)):
+            if col != COL_NAME:
+                header.setSectionResizeMode(col, QHeaderView.Interactive)
+                self.table.setColumnWidth(col, 105)
+        self.table.setColumnWidth(COL_PHOTO, 70)
+        self.table.setColumnWidth(COL_TREND, 125)
+        for col in (4, 5, 6, COL_VOLUME, COL_OFFERS):
+            self.table.setColumnWidth(col, 92)
+        self.table.setColumnHidden(COL_TYPE, True)    # тип є у фільтрі і в панелі праворуч
+        IconCache.instance().loaded.connect(lambda _url: self.table.viewport().update())
         self.table.doubleClicked.connect(self.open_item)
 
         # ---- нижній рядок
@@ -263,11 +319,28 @@ class MarketTab(QWidget):
         bottom.addStretch()
         bottom.addWidget(hint)
 
+        # ---- праворуч: вибраний предмет + «Де продати дорожче»
+        self.item_panel = ItemPanel()
+        self.item_panel.open_chart.connect(show_chart)
+        self.sell_panel = SellPanel()
+        side = QWidget()
+        side.setFixedWidth(360)
+        side_layout = QVBoxLayout(side)
+        side_layout.setContentsMargins(0, 0, 0, 0)
+        side_layout.setSpacing(12)
+        side_layout.addWidget(self.item_panel)
+        side_layout.addWidget(self.sell_panel, 1)
+        body = QHBoxLayout()
+        body.setSpacing(12)
+        body.addWidget(self.table, 1)
+        body.addWidget(side)
+        self.table.selectionModel().currentRowChanged.connect(self.on_row_changed)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         layout.addLayout(filters)
-        layout.addWidget(self.table)
+        layout.addLayout(body, 1)
         layout.addLayout(bottom)
 
         # Фільтр застосовується з невеликою затримкою, щоб не гальмувати під час набору тексту
@@ -310,7 +383,11 @@ class MarketTab(QWidget):
         self.min_volume_label.setText("Мін. пропозицій:" if csgo else "Мін. продажів за 24 год:")
         self.table.setColumnHidden(COL_VOLUME, csgo)
         self.table.setColumnHidden(COL_SELL, market not in db.ORDER_MARKETS)
-        self.model.set_rows(db.get_market_rows(market))
+        rows = db.get_market_rows(market)
+        icons = db.get_icon_urls()
+        for r in rows:
+            r["icon_url"] = icons.get(r["market_hash_name"])
+        self.model.set_rows(rows)
         header = self.table.horizontalHeader()
         if csgo and header.sortIndicatorSection() == COL_VOLUME:
             header.setSortIndicator(COL_OFFERS, Qt.DescendingOrder)
@@ -319,6 +396,8 @@ class MarketTab(QWidget):
         if header.sortIndicatorSection() >= 0 and self.model.rows:
             self.model.sort(header.sortIndicatorSection(), header.sortIndicatorOrder())
         self.apply_filters()
+        if self.proxy.rowCount() and not self.table.currentIndex().isValid():
+            self.table.setCurrentIndex(self.proxy.index(0, COL_NAME))
 
     def apply_filters(self):
         self.proxy.set_filters(
@@ -346,6 +425,13 @@ class MarketTab(QWidget):
         for widget in (self.search, self.category, self.min_price, self.max_price, self.min_volume):
             widget.blockSignals(False)
         self.apply_filters()
+
+    def on_row_changed(self, current, _previous=None):
+        if not current.isValid():
+            return
+        row = self.model.rows[self.proxy.mapToSource(current).row()]
+        self.item_panel.show_row(row, self.model.market)
+        self.sell_panel.show_item(row["market_hash_name"], row.get("icon_url"))
 
     def open_item(self, proxy_index):
         source_index = self.proxy.mapToSource(proxy_index)

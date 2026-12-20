@@ -1,13 +1,14 @@
 """Вкладка "Мої скіни": інвентар Steam + ручні предмети, вартість, прибуток, графік портфеля."""
 import hashlib
 import os
+import time
 from datetime import datetime
 
 import pyqtgraph as pg
-from PySide6.QtCore import QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QDialog, QDialogButtonBox, QDoubleSpinBox,
-                               QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
+from PySide6.QtCore import QDate, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QDateEdit, QDialog, QDialogButtonBox, QDoubleSpinBox,
+                               QFormLayout, QFrame, QHBoxLayout, QHeaderView,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
@@ -16,16 +17,33 @@ import currency
 import db
 from api import steam, steam_session
 from ui.chart_window import show_chart
+from api import ext_history, steam_history
 from ui.theme import GREEN, JUNK, MUTED, PORTFOLIO_LINE, RED, fill_brush, style_plot
+from ui.widgets import (PHOTO_ROLE, SPARK_ROLE, IconCache, PhotoDelegate, SellPanel,
+                        SparklineDelegate)
 
 ICON_DIR = os.path.join(db.DATA_DIR, "icons")
-ICON_SIZE = 40
+ICON_SIZE = 46
 KEY_STEAM_ID = "steam_id"
 
-COL_ICON, COL_NAME, COL_SOURCE, COL_QTY, COL_PRICE, COL_SELL, COL_VALUE, COL_24H, COL_7D, \
-    COL_30D, COL_BUY, COL_PROFIT, COL_PROFIT_PCT = range(13)
-HEADERS = ["", "Скін", "Джерело", "К-сть", "Ціна", "Продати одразу", "Вартість", "24 год", "7 днів",
-           "30 днів", "Ціна купівлі ✎", "Прибуток", "Прибуток %"]
+COL_ICON, COL_NAME, COL_SOURCE, COL_QTY, COL_PRICE, COL_TREND, COL_24H, COL_7D, COL_30D, \
+    COL_HELD, COL_SINCE, COL_SELL, COL_VALUE, COL_BUY, COL_PROFIT, COL_PROFIT_PCT = range(16)
+HEADERS = ["", "Скін", "Джерело", "К-сть", "Ціна", "Тренд 30 днів", "24 год", "7 днів", "30 днів",
+           "В інвентарі ✎", "Від отримання", "Продати одразу", "Вартість", "Ціна купівлі ✎",
+           "Прибуток", "Прибуток %"]
+HELD_SOURCES = {
+    "seen": "програма побачила предмет у вашому інвентарі в цей день",
+    "seen_late": "програма побачила предмет у цей день, але інвентар перед тим довго не завантажувався — "
+                 "отримали, можливо, раніше",
+    "steam_lock": "за датою закінчення захисту обміну Steam (мінус 7 днів)",
+    "history": "з «Історії інвентаря» Steam",
+    "manual": "вписано вручну",
+    "unknown": "точна дата невідома: предмет уже був в інвентарі, коли програма почала стежити. "
+               "Увійдіть через Steam — дата підтягнеться з «Історії інвентаря», або впишіть її вручну",
+    "mixed": "кілька однакових предметів з різними датами — показано найранішу",
+}
+HELD_RECHECK = 6 * 3600            # як часто пробувати дотягнути дати / ціни у фоні
+KEY_HELD_CHECK = "held_last_check"
 
 SORT_ROLE = Qt.UserRole + 1
 ID_ROLE = Qt.UserRole + 2
@@ -99,6 +117,14 @@ def make_item(text, sort_value=None, color=None, align_right=True, editable=Fals
     return item
 
 
+class AutoHideLabel(QLabel):
+    """Рядок стану, який ховається, коли порожній (щоб не лишати дірку в інтерфейсі)."""
+
+    def setText(self, text):
+        super().setText(text)
+        self.setVisible(bool(text))
+
+
 # ---------------------------------------------------------------- фонові потоки
 
 class InventoryWorker(QThread):
@@ -126,25 +152,49 @@ class InventoryWorker(QThread):
             self.succeeded.emit(count, steamid)
 
 
-class IconLoader(QThread):
-    """Завантажує картинки предметів зі Steam і зберігає в data/icons (щоб не качати щоразу)."""
+class HeldWorker(QThread):
+    """Фон: дати отримання з «Історії інвентаря» Steam + історія цін CSFloat для моїх скінів.
 
-    loaded = Signal(str)
+    Потрібне для колонок «В інвентарі», «Від отримання» і міні-графіків, коли власної історії ще мало.
+    """
 
-    def __init__(self, icon_urls):
+    progress = Signal(str)
+    done = Signal(int)
+
+    def __init__(self, market, with_history):
         super().__init__()
-        self.icon_urls = icon_urls
+        self.market = market
+        self.with_history = with_history
 
     def run(self):
-        os.makedirs(ICON_DIR, exist_ok=True)
-        for url in self.icon_urls:
+        changed = 0
+        if self.with_history and steam_session.is_logged_in():
+            wanted = db.get_undated_assets()
+            if wanted:
+                try:
+                    events = steam_history.fetch_events(wanted, log=self.progress.emit)
+                    changed += db.apply_history_events(events)
+                except steam_history.HistoryError as error:
+                    self.progress.emit(str(error))
+                except Exception as error:   # сторінку Steam змінили / щось несподіване — не падаємо
+                    self.progress.emit(f"Історію інвентаря Steam прочитати не вдалося: {error}")
+        names = []
+        for item in db.get_my_items(self.market):
+            if item.get("junk"):
+                continue
+            if not db.get_ext_history("csfloat", item["market_hash_name"], 24 * 3600):
+                names.append(item["market_hash_name"])
+        for number, name in enumerate(names[:80], start=1):
             if self.isInterruptionRequested():
-                return
-            content = steam.download_image(url)
-            if content:
-                with open(icon_path(url), "wb") as f:
-                    f.write(content)
-                self.loaded.emit(url)
+                break
+            self.progress.emit(f"Історія цін CSFloat для ваших скінів: {number} з {min(len(names), 80)}…")
+            try:
+                ext_history.get_history("csfloat", name)
+                changed += 1
+            except Exception:
+                pass
+            self.msleep(800)
+        self.done.emit(changed)
 
 
 # ---------------------------------------------------------------- вікно ручного додавання
@@ -218,9 +268,10 @@ class MyItemsTab(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.inventory_worker = None
-        self.icon_loader = None
+        self.held_worker = None
         self.filling = False
-        self.icon_rows = {}  # icon_url -> [рядки таблиці]
+        self.sparks = {}
+        IconCache.instance().loaded.connect(lambda _url: self.table.viewport().update())
 
         # ---- SteamID
         self.steam_input = QLineEdit(db.get_setting(KEY_STEAM_ID, ""))
@@ -245,8 +296,9 @@ class MyItemsTab(QWidget):
         top.addWidget(add_button)
         top.addWidget(delete_button)
 
-        self.status = QLabel()
+        self.status = AutoHideLabel()
         self.status.setObjectName("Hint")
+        self.status.setText("")
         self.status.setWordWrap(True)
 
         # ---- підсумок: чотири картки
@@ -289,12 +341,14 @@ class MyItemsTab(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(ICON_SIZE + 10)
-        self.table.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
+        self.table.verticalHeader().setDefaultSectionSize(ICON_SIZE + 12)
         header = self.table.horizontalHeader()
-        header.setSectionResizeMode(COL_NAME, QHeaderView.Stretch)
+        header.setSectionResizeMode(COL_NAME, QHeaderView.Interactive)
+        header.setStretchLastSection(True)
         header.setSectionResizeMode(COL_ICON, QHeaderView.Fixed)
-        self.table.setColumnWidth(COL_ICON, ICON_SIZE + 12)
+        self.table.setColumnWidth(COL_ICON, 80)
+        self.table.setItemDelegateForColumn(COL_ICON, PhotoDelegate(self.table))
+        self.table.setItemDelegateForColumn(COL_TREND, SparklineDelegate(self.table))
         for col in range(COL_SOURCE, len(HEADERS)):
             self.table.setColumnWidth(col, 100)
         self.table.setColumnWidth(COL_SOURCE, 72)
@@ -302,8 +356,19 @@ class MyItemsTab(QWidget):
         self.table.setColumnWidth(COL_PRICE, 120)
         self.table.setColumnWidth(COL_BUY, 110)
         self.table.setColumnWidth(COL_SELL, 125)
-        for col in (COL_24H, COL_7D, COL_30D):     # два рядки: «+5.0%» і «$20.00 → $21.00»
-            self.table.setColumnWidth(col, 140)
+        for col in (COL_24H, COL_7D, COL_30D, COL_SINCE):   # два рядки: «+5.0%» і «$20.00 → $21.00»
+            self.table.setColumnWidth(col, 135)
+        self.table.setColumnWidth(COL_NAME, 250)
+        self.table.setWordWrap(True)
+        self.table.setColumnWidth(COL_TREND, 140)
+        self.table.setColumnWidth(COL_HELD, 105)
+        self.table.setColumnHidden(COL_SOURCE, True)       # джерело — у підказці до назви
+        self.table.horizontalHeaderItem(COL_HELD).setToolTip(
+            "Скільки предмет у вашому інвентарі. Двічі клацніть, щоб вписати дату отримання вручну.")
+        self.table.horizontalHeaderItem(COL_SINCE).setToolTip(
+            "Ціна в день, коли ви отримали предмет → ціна зараз (або ваша ціна купівлі, якщо вписана)")
+        self.table.horizontalHeaderItem(COL_TREND).setToolTip(
+            "Як змінювалась ціна за 30 днів (зелений — подорожчав, червоний — подешевшав)")
         # Відсоток прибутку показуємо другим рядком у колонці «Прибуток» — так таблиця вужча
         self.table.setColumnHidden(COL_PROFIT_PCT, True)
         header.setMinimumSectionSize(40)
@@ -352,11 +417,21 @@ class MyItemsTab(QWidget):
         chart_layout.addLayout(chart_head)
         chart_layout.addWidget(self.plot, 1)
 
+        self.sell_panel = SellPanel()
+        self.sell_panel.setFixedWidth(370)
+        top_row = QWidget()
+        top_row_layout = QHBoxLayout(top_row)
+        top_row_layout.setContentsMargins(0, 0, 0, 0)
+        top_row_layout.setSpacing(12)
+        top_row_layout.addWidget(chart_card, 1)
+        top_row_layout.addWidget(self.sell_panel)
+        self.table.itemSelectionChanged.connect(self.on_selection_changed)
+
         splitter = QSplitter(Qt.Vertical)
         splitter.setHandleWidth(12)
-        splitter.addWidget(chart_card)
+        splitter.addWidget(top_row)
         splitter.addWidget(self.table)
-        splitter.setSizes([260, 520])
+        splitter.setSizes([270, 520])
 
         hint = QLabel("Ціна купівлі ✎ — двічі клацніть, щоб вписати. Подвійний клік по назві — "
                       "графік ціни. Графік портфеля поповнюється при кожному оновленні цін.")
@@ -380,8 +455,11 @@ class MyItemsTab(QWidget):
         """Перечитати мої предмети з бази (і після оновлення цін теж)."""
         market = db.current_market()
         items = db.get_my_items(market)
+        self.sparks = db.get_sparklines([it["market_hash_name"] for it in items], market)
         self.table.horizontalHeaderItem(COL_PRICE).setText(f"Ціна ({db.MARKETS[market]})")
         self.fill_table(items)
+        self.on_selection_changed()
+        self.start_held_worker()
         self.fill_summary(db.get_portfolio_summary(items))
         self.fill_chart()
         if not items and not self.status.text():
@@ -414,6 +492,41 @@ class MyItemsTab(QWidget):
                         f"Зміна: {money(after - before, sign=True)} ({percent(change)})")
         return item
 
+    def held_items(self, it):
+        """Клітинки «В інвентарі» і «Від отримання»."""
+        since_ts = it.get("held_since")
+        if not since_ts:
+            held = make_item("—", None, color_for(None))
+            held.setToolTip("Дата з'явиться після завантаження інвентаря. Двічі клацніть, щоб вписати вручну.")
+            since = make_item("—", None, color_for(None))
+            return held, since
+        days = max(int((time.time() - since_ts) // 86400), 0)
+        exact = it.get("held_exact")
+        if exact:
+            text = "сьогодні" if days == 0 else f"{days} дн."
+        else:
+            text = f"з {datetime.fromtimestamp(since_ts).strftime('%d.%m')}"
+        count = it.get("held_count") or 0
+        held = make_item(text + ("" if count <= 1 else f"\n{count} шт."), days)
+        date_text = datetime.fromtimestamp(since_ts).strftime("%d.%m.%Y")
+        source = HELD_SOURCES.get(it.get("held_source"), "")
+        held.setToolTip(f"{'Отримано' if exact else 'В інвентарі щонайменше з'} {date_text}\n"
+                        f"Звідки дата: {source}.\nДвічі клацніть, щоб змінити дату.")
+        if not exact:
+            held.setForeground(QColor(MUTED))
+        before, after, change = it.get("since_before"), it.get("since_after"), it.get("since_change")
+        if before is None or after is None or change is None:
+            since = make_item("—", None, color_for(None))
+            since.setToolTip("Ціну на дату отримання ще шукаємо (історія CSFloat підтягується у фоні).")
+            return held, since
+        since = make_item(f"{percent(change)}\n{money(before)} → {money(after)}", change, color_for(change))
+        qty = it["quantity"]
+        since.setToolTip(
+            f"З {date_text}: {money(before)} → {money(after)} за 1 шт.\n"
+            f"Разом: {money((after - before) * qty, sign=True)} ({percent(change)})\n"
+            f"Ціна на дату отримання: {it.get('since_source') or '—'}.")
+        return held, since
+
     def fill_table(self, items):
         self.filling = True
         market = db.current_market()
@@ -421,25 +534,16 @@ class MyItemsTab(QWidget):
         sort_order = self.table.horizontalHeader().sortIndicatorOrder()
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(items))
-        self.icon_rows = {}
-        missing_icons = []
-
         for r, it in enumerate(items):
             icon_item = make_item("", None, align_right=False)
-            url = it.get("icon_url")
-            if url:
-                path = icon_path(url)
-                if os.path.exists(path):
-                    icon_item.setIcon(QIcon(QPixmap(path)))
-                elif url not in self.icon_rows:
-                    missing_icons.append(url)
-                self.icon_rows.setdefault(url, []).append(icon_item)
+            icon_item.setData(PHOTO_ROLE, it.get("icon_url"))
             self.table.setItem(r, COL_ICON, icon_item)
 
             name = make_item(it["market_hash_name"], it["market_hash_name"].lower(), align_right=False)
             name.setData(ID_ROLE, it["id"])
             name.setData(Qt.UserRole, it.get("item_page"))
-            name.setToolTip(it["market_hash_name"])
+            name.setToolTip(f"{it['market_hash_name']}\nДжерело: "
+                            f"{'інвентар Steam' if it['source'] == 'steam' else 'додано вручну'}")
             self.table.setItem(r, COL_NAME, name)
 
             source = "Steam" if it["source"] == "steam" else "Вручну"
@@ -451,6 +555,18 @@ class MyItemsTab(QWidget):
             sell_text = f"{money(sell)}\n{db.MARKETS.get(it['sell_now_market'], '')}" if sell else "—"
             self.table.setItem(r, COL_SELL, make_item(sell_text, sell))
             self.table.setItem(r, COL_VALUE, make_item(money(it["value"]), it["value"]))
+            values = self.sparks.get(it["market_hash_name"])
+            trend = make_item("" if values else "—", (values[-1] / values[0] - 1) if values and values[0] else None,
+                              color_for(None))
+            trend.setData(SPARK_ROLE, values)
+            if values:
+                trend.setToolTip(f"Ціна за ~30 днів: {money(values[0])} → {money(values[-1])}")
+            else:
+                trend.setToolTip("Історії ціни поки мало — графік з'явиться, щойно вона збереться.")
+            self.table.setItem(r, COL_TREND, trend)
+            held, since = self.held_items(it)
+            self.table.setItem(r, COL_HELD, held)
+            self.table.setItem(r, COL_SINCE, since)
             for col, key, label in ((COL_24H, "24h", "24 год"), (COL_7D, "7d", "7 днів"),
                                     (COL_30D, "30d", "30 днів")):
                 self.table.setItem(r, col, self.change_item(it, key, label, market))
@@ -480,7 +596,6 @@ class MyItemsTab(QWidget):
         if sort_col > 0:
             self.table.sortItems(sort_col, sort_order)
         self.filling = False
-        self.start_icon_loader(missing_icons)
 
     def fill_summary(self, s):
         labels, notes = self.summary_labels, self.summary_notes
@@ -554,32 +669,75 @@ class MyItemsTab(QWidget):
 
     def shutdown(self):
         """Акуратно зупинити фонові потоки перед закриттям програми."""
-        if self.icon_loader and self.icon_loader.isRunning():
-            self.icon_loader.requestInterruption()
-            self.icon_loader.wait(3000)
+        IconCache.instance().shutdown()
+        if self.held_worker and self.held_worker.isRunning():
+            self.held_worker.requestInterruption()
+            self.held_worker.wait(3000)
         if self.inventory_worker and self.inventory_worker.isRunning():
             self.inventory_worker.terminate()
             self.inventory_worker.wait(3000)
 
-    # ------------------------------------------------------------ картинки
+    # ------------------------------------------------------------ фон: дати отримання і ціни
 
-    def start_icon_loader(self, urls):
-        if not urls or (self.icon_loader and self.icon_loader.isRunning()):
+    def start_held_worker(self, force=False):
+        if self.held_worker and self.held_worker.isRunning():
             return
-        self.icon_loader = IconLoader(urls)
-        self.icon_loader.loaded.connect(self.on_icon_loaded)
-        self.icon_loader.start()
+        last = float(db.get_setting(KEY_HELD_CHECK) or 0)
+        if not force and time.time() - last < HELD_RECHECK:
+            return
+        if not db.get_my_item_names():
+            return
+        db.set_setting(KEY_HELD_CHECK, time.time())
+        self.held_worker = HeldWorker(db.current_market(), with_history=True)
+        self.held_worker.progress.connect(self.status.setText)
+        self.held_worker.done.connect(self.on_held_done)
+        self.held_worker.start()
 
-    def on_icon_loaded(self, url):
-        path = icon_path(url)
-        icon = QIcon(QPixmap(path))
-        for item in self.icon_rows.get(url, []):
-            try:
-                item.setIcon(icon)
-            except RuntimeError:  # рядок уже видалено з таблиці
-                pass
+    def on_held_done(self, changed):
+        if changed:
+            self.status.setText("Дати отримання й історію цін оновлено.")
+            QTimer.singleShot(0, self.reload)
+        else:
+            self.status.setText("")
 
-    # ------------------------------------------------------------ дії
+    def on_selection_changed(self):
+        row = self.table.currentRow()
+        item = self.table.item(row, COL_NAME) if row >= 0 else None
+        if item is None and self.table.rowCount():
+            item = self.table.item(0, COL_NAME)
+            row = 0
+        if item is None:
+            self.sell_panel.show_item(None)
+            return
+        photo = self.table.item(row, COL_ICON)
+        self.sell_panel.show_item(item.text(), photo.data(PHOTO_ROLE) if photo else None)
+
+    def edit_held_date(self, row):
+        name_item = self.table.item(row, COL_NAME)
+        if name_item is None:
+            return
+        item_id = name_item.data(ID_ROLE)
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Дата отримання")
+        edit = QDateEdit(QDate.currentDate())
+        edit.setCalendarPopup(True)
+        edit.setDisplayFormat("dd.MM.yyyy")
+        edit.setMaximumDate(QDate.currentDate())
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("Зберегти")
+        buttons.button(QDialogButtonBox.Cancel).setText("Скасувати")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(f"Коли ви отримали «{name_item.text()}»?"))
+        layout.addWidget(edit)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.Accepted:
+            day = edit.date()
+            ts = datetime(day.year(), day.month(), day.day(), 12).timestamp()
+            db.set_acquired_date(item_id, ts)
+            self.reload()
+            self.start_held_worker(force=True)   # дотягнути ціну на цю дату
 
     def update_login_button(self):
         steamid = steam_session.current_steamid()
@@ -644,6 +802,7 @@ class MyItemsTab(QWidget):
         when = datetime.now().strftime("%H:%M")
         self.status.setText(f"Інвентар завантажено о {when}: {count} різних предметів "
                             f"(SteamID64: {steamid}).")
+        db.set_setting(KEY_HELD_CHECK, 0)
         self.reload()
 
     def on_inventory_failed(self, message):
@@ -686,8 +845,10 @@ class MyItemsTab(QWidget):
             self.reload()
 
     def on_double_click(self, row, column):
-        if column in (COL_ICON, COL_NAME):
+        if column in (COL_ICON, COL_NAME, COL_TREND):
             show_chart(self.table.item(row, COL_NAME).text())
+        elif column == COL_HELD:
+            self.edit_held_date(row)
 
     def on_item_changed(self, item):
         if self.filling:

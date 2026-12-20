@@ -12,6 +12,7 @@
 """
 import gzip
 import json
+import os
 import time
 from datetime import datetime, timezone
 
@@ -25,6 +26,12 @@ LAST_SYNC_KEY = "history_last_sync"
 SYNC_EVERY = 30 * 60          # перевіряти нові файли не частіше ніж раз на 30 хв
 RAW_URL = "https://raw.githubusercontent.com/{repo}/data/{path}"
 TIMEOUT = 60
+
+
+IMAGES_FILE = os.path.join(db.DATA_DIR, "images.json.gz")
+IMAGES_TS_KEY = "images_ts"
+IMAGES_IMPORT_KEY = "images_last_import"
+IMAGES_IMPORT_EVERY = 6 * 3600
 
 
 class HistorySyncError(Exception):
@@ -103,5 +110,36 @@ def sync(force=False, log=print):
             db.import_history(market, payload, keep_names=my_names)
         db.mark_synced(path)
 
+    sync_images(repo, index, log)
     db.set_setting(LAST_SYNC_KEY, time.time())
     return len(todo)
+
+
+def sync_images(repo, index, log=print):
+    """Картинки для всіх скінів: список «назва -> картинка Steam» (~1.3 МБ, оновлюється раз на добу)."""
+    remote_ts = index.get("images")
+    have_ts = db.get_setting(IMAGES_TS_KEY)
+    fresh = False
+    if remote_ts and str(remote_ts) != str(have_ts or ""):
+        log("Завантажую список картинок скінів…")
+        try:
+            content = _download(repo, "images.json.gz")
+            json.loads(gzip.decompress(content))          # перевірка, що файл цілий
+        except (HistorySyncError, OSError, ValueError):
+            return 0                                      # не вийшло — спробуємо наступного разу
+        os.makedirs(db.DATA_DIR, exist_ok=True)
+        with open(IMAGES_FILE, "wb") as f:
+            f.write(content)
+        db.set_setting(IMAGES_TS_KEY, remote_ts)
+        fresh = True
+    last = float(db.get_setting(IMAGES_IMPORT_KEY) or 0)
+    if not os.path.exists(IMAGES_FILE) or (not fresh and time.time() - last < IMAGES_IMPORT_EVERY):
+        return 0
+    try:
+        with gzip.open(IMAGES_FILE, "rt", encoding="utf-8") as f:
+            payload = json.load(f)
+    except (OSError, ValueError):
+        return 0
+    count = db.import_images(payload)
+    db.set_setting(IMAGES_IMPORT_KEY, time.time())
+    return count

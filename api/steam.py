@@ -6,11 +6,12 @@
 """
 import re
 import time
+from datetime import datetime, timedelta, timezone
 
 import requests
 
 INVENTORY_URL = "https://steamcommunity.com/inventory/{steamid}/730/2"
-IMAGE_URL = "https://community.cloudflare.steamstatic.com/economy/image/{icon_url}/96fx96f"
+IMAGE_URL = "https://community.cloudflare.steamstatic.com/economy/image/{icon_url}/256fx192f"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) CS2-Skin-Tracker/1.0",
     "Accept-Language": "en-US,en;q=0.9",
@@ -215,13 +216,47 @@ def fetch_inventory(steamid, log=print):
         except (TypeError, ValueError):
             amount = 1
         entry = grouped.setdefault(name, {"market_hash_name": name, "quantity": 0,
-                                          "icon_url": desc.get("icon_url")})
+                                          "icon_url": desc.get("icon_url"), "assets": []})
         entry["quantity"] += amount
+        if asset.get("assetid"):
+            entry["assets"].append({"assetid": str(asset["assetid"]),
+                                    "hint": acquired_hint(desc)})
 
     log(f"Знайдено предметів: {len(assets)} (із захистом обміну: {protected}), "
         f"з них зі скінами для ринку: {sum(e['quantity'] for e in grouped.values())} "
         f"(пропущено {skipped}).")
     return sorted(grouped.values(), key=lambda e: e["market_hash_name"])
+
+
+LOCK_DATE_RE = re.compile(r"(?:until|After)\s+([A-Z][a-z]{2}) (\d{1,2}), (\d{4})")
+MONTHS = {m: i for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep",
+                                      "Oct", "Nov", "Dec"), start=1)}
+LOCK_DAYS = 7     # захист обміну / заборона продажу після отримання — 7 днів
+
+
+def acquired_hint(desc):
+    """Приблизна дата отримання за написом «trade-protected … until Dec 27, 2026» (мінус 7 днів).
+
+    Такий напис є лише в предметів, отриманих за останній тиждень. Інакше — None.
+    """
+    texts = []
+    for key in ("owner_descriptions", "descriptions"):
+        for line in desc.get(key) or []:
+            if isinstance(line, dict) and line.get("value"):
+                texts.append(str(line["value"]))
+    for key in ("cache_expiration", "market_tradable_restriction"):
+        if desc.get(key):
+            texts.append(str(desc[key]))
+    for text in texts:
+        match = LOCK_DATE_RE.search(text)
+        if match and match.group(1) in MONTHS:
+            try:
+                until = datetime(int(match.group(3)), MONTHS[match.group(1)], int(match.group(2)),
+                                 tzinfo=timezone.utc)
+            except ValueError:
+                continue
+            return int((until - timedelta(days=LOCK_DAYS)).timestamp())
+    return None
 
 
 def image_url(icon_url):
