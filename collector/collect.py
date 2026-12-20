@@ -164,6 +164,49 @@ COLLECTORS = {
 }
 
 
+# ---- Картинки скінів: відкрита база ByMykel/CSGO-API (GitHub), раз на добу
+IMAGES_BASE = "https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/"
+IMAGE_FILES = ("skins_not_grouped", "stickers", "crates", "agents", "keychains", "graffiti",
+               "collectibles", "music_kits", "patches", "keys", "highlights")
+IMAGE_PREFIX = "/economy/image/"
+IMAGES_EVERY = 24 * 3600
+
+
+def collect_images():
+    """Назва предмета -> хвіст адреси картинки Steam (після /economy/image/)."""
+    images = {}
+    for name in IMAGE_FILES:
+        response = requests.get(IMAGES_BASE + name + ".json", timeout=120)
+        response.raise_for_status()
+        for entry in response.json():
+            url = entry.get("image") or ""
+            title = entry.get("market_hash_name") or entry.get("name")
+            if not title or IMAGE_PREFIX not in url:
+                continue
+            images.setdefault(title, url.split(IMAGE_PREFIX, 1)[1])
+    return images
+
+
+def update_images(out, ts):
+    path = os.path.join(out, "images.json.gz")
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            old_ts = json.load(f).get("ts", 0)
+    except (OSError, ValueError):
+        old_ts = 0
+    if ts - old_ts < IMAGES_EVERY:
+        return old_ts
+    try:
+        images = collect_images()
+    except Exception as error:   # картинки не головне — ціни зберігаємо все одно
+        print(f"[ПОМИЛКА] картинки: {error}")
+        return old_ts
+    write_gz(path, {"ts": ts, "base": "https://community.akamai.steamstatic.com/economy/image/",
+                    "items": images})
+    print(f"картинки: {len(images)} предметів")
+    return ts
+
+
 def write_gz(path, payload):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with gzip.open(path, "wt", encoding="utf-8", compresslevel=9) as f:
@@ -201,8 +244,10 @@ def main():
                 if name[:13] < border:
                     os.remove(os.path.join(folder, name))
 
+    images_ts = update_images(out, ts)
+
     # Оновити index.json
-    index = {"updated": ts, "hourly": {}, "daily": {}}
+    index = {"updated": ts, "images": images_ts, "hourly": {}, "daily": {}}
     for kind in ("hourly", "daily"):
         for market in COLLECTORS:
             folder = os.path.join(out, kind, market)
