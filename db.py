@@ -854,7 +854,10 @@ def get_ext_history_any(source, name):
     with closing(connect()) as conn:
         row = conn.execute("SELECT data FROM ext_history WHERE source = ? AND market_hash_name = ?",
                            (source, name)).fetchone()
-    return [tuple(p) for p in json.loads(row["data"])] if row else []
+    if not row:
+        return []
+    # у базі точки (час, ціна, кількість продажів) — тут потрібні лише час і ціна
+    return [(p[0], p[1]) for p in json.loads(row["data"]) if len(p) >= 2]
 
 
 def price_at(conn, name, ts, market):
@@ -894,6 +897,15 @@ def names_without_acquired_price(market):
 
 
 def get_sparklines(names, market, days=30, points=40):
+    """Безпечна обгортка: міні-графіки не повинні ламати запуск програми."""
+    try:
+        return _get_sparklines(names, market, days, points)
+    except Exception as error:  # noqa: BLE001
+        print(f"[спарклайни] помилка: {error}")
+        return {}
+
+
+def _get_sparklines(names, market, days=30, points=40):
     """Назва -> список цін для міні-графіка (останні days днів, не більше points точок).
 
     Якщо власних знімків мало — береться історія CSFloat (якщо вже завантажена).
