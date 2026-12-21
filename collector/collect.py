@@ -172,37 +172,91 @@ IMAGE_PREFIX = "/economy/image/"
 IMAGES_EVERY = 24 * 3600
 
 
+FILE_TYPES = {"stickers": "Sticker", "crates": "Container", "agents": "Agent", "keychains": "Charm",
+              "graffiti": "Graffiti", "collectibles": "Collectible", "music_kits": "Music Kit",
+              "patches": "Patch", "keys": "Key", "highlights": "Souvenir Highlight"}
+
+
 def collect_images():
-    """Назва предмета -> хвіст адреси картинки Steam (після /economy/image/)."""
+    """Картинки й опис предметів.
+
+    images: назва -> хвіст адреси картинки Steam (після /economy/image/)
+    meta:   назва -> [рідкість, тип, зброя, мін. float, макс. float, колекція] (індекси в таблицях
+            rarities / types / weapons / collections, щоб файл був маленьким)
+    """
     images = {}
-    for name in IMAGE_FILES:
-        response = requests.get(IMAGES_BASE + name + ".json", timeout=120)
+    meta = {}
+    tables = {"rarities": [], "types": [], "weapons": [], "collections": []}
+    index = {key: {} for key in tables}
+
+    def ref(table, value):
+        if not value:
+            return -1
+        found = index[table].get(value)
+        if found is None:
+            found = index[table][value] = len(tables[table])
+            tables[table].append(value)
+        return found
+
+    # колекції — з «згрупованого» файла skins.json (за skin_id)
+    collections = {}
+    try:
+        response = requests.get(IMAGES_BASE + "skins.json", timeout=180)
+        response.raise_for_status()
+        for entry in response.json():
+            cols = entry.get("collections") or []
+            crates = entry.get("crates") or []
+            name = (cols[0].get("name") if cols else None) or (crates[0].get("name") if crates else None)
+            if name:
+                collections[entry.get("id")] = name
+    except Exception as error:   # опис не головне
+        print(f"[ПОМИЛКА] колекції: {error}")
+
+    for file_name in IMAGE_FILES:
+        response = requests.get(IMAGES_BASE + file_name + ".json", timeout=180)
         response.raise_for_status()
         for entry in response.json():
             url = entry.get("image") or ""
             title = entry.get("market_hash_name") or entry.get("name")
-            if not title or IMAGE_PREFIX not in url:
+            if not title:
                 continue
-            images.setdefault(title, url.split(IMAGE_PREFIX, 1)[1])
-    return images
+            if IMAGE_PREFIX in url:
+                images.setdefault(title, url.split(IMAGE_PREFIX, 1)[1])
+            if title in meta:
+                continue
+            rarity = entry.get("rarity") or {}
+            category = (entry.get("category") or {}).get("name") or FILE_TYPES.get(file_name)
+            weapon = (entry.get("weapon") or {}).get("name")
+            cols = entry.get("collections") or []
+            crates = entry.get("crates") or []
+            collection = (collections.get(entry.get("skin_id"))
+                          or (cols[0].get("name") if cols else None)
+                          or (crates[0].get("name") if crates and file_name != "skins_not_grouped" else None)
+                          or (entry.get("tournament") or {}).get("name"))
+            rarity_key = f"{rarity.get('name')}|{rarity.get('color')}" if rarity.get("name") else None
+            meta[title] = [ref("rarities", rarity_key), ref("types", category), ref("weapons", weapon),
+                           entry.get("min_float"), entry.get("max_float"), ref("collections", collection)]
+    return images, meta, tables
 
 
 def update_images(out, ts):
     path = os.path.join(out, "images.json.gz")
     try:
         with gzip.open(path, "rt", encoding="utf-8") as f:
-            old_ts = json.load(f).get("ts", 0)
+            old = json.load(f)
+        # файл без опису предметів (старий формат) — оновлюємо одразу
+        old_ts = old.get("ts", 0) if "meta" in old else 0
     except (OSError, ValueError):
         old_ts = 0
     if ts - old_ts < IMAGES_EVERY:
         return old_ts
     try:
-        images = collect_images()
+        images, meta, tables = collect_images()
     except Exception as error:   # картинки не головне — ціни зберігаємо все одно
         print(f"[ПОМИЛКА] картинки: {error}")
         return old_ts
     write_gz(path, {"ts": ts, "base": "https://community.akamai.steamstatic.com/economy/image/",
-                    "items": images})
+                    "items": images, "meta": meta, **tables})
     print(f"картинки: {len(images)} предметів")
     return ts
 
