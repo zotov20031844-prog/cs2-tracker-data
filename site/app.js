@@ -99,6 +99,17 @@ document.addEventListener("click", e => { if (!e.target.closest("#uchip")) $("#u
 
 function setupSidebar() {
   renderSteamBox();
+  // телефон: кнопка «Ще» в нижньому меню
+  $("#nav-more").onclick = e => { e.stopPropagation(); document.body.classList.toggle("more-open"); };
+  document.addEventListener("click", e => { if (!e.target.closest("#nav-more")) document.body.classList.remove("more-open"); });
+  // підписи колонок для таблиць-карток на телефоні
+  const label = root => $$("table.t", root).forEach(t => {
+    const th = $$("thead th", t).map(h => h.textContent.replace(/[↓↑]/g, "").trim());
+    if (!th.length) return;
+    $$("tbody tr", t).forEach(tr => { let i = 0; for (const td of tr.children) { if (!td.hasAttribute("data-l")) td.setAttribute("data-l", th[i] || ""); i += td.colSpan || 1; } });
+  });
+  let lq = 0;
+  new MutationObserver(() => { if (!lq) lq = requestAnimationFrame(() => { lq = 0; label(document); }); }).observe(document.body, { childList: true, subtree: true });
   startI18n();
   $$("#lang-seg button").forEach(b => {
     b.classList.toggle("on", b.dataset.lang === lang());
@@ -472,11 +483,11 @@ async function pageItem(name) {
   // скільки отримаю на руки
   const opts = sellOptions(rows.map(x => ({ market: x.m, price: x.price, buy_order: x.order })), fees(), MARKET_TITLES).slice(0, 6);
   $("#sellbox").innerHTML = `<h3>Скільки отримаю на руки <small>після комісії маркету</small></h3>
-    <table class="t"><thead><tr><th class="l">Маркет</th><th>Виставити на продаж</th><th>Продати одразу</th></tr></thead><tbody>
+    <div class="table-wrap"><table class="t"><thead><tr><th class="l">Маркет</th><th>Виставити на продаж</th><th>Продати одразу</th></tr></thead><tbody>
     ${opts.map(o => `<tr><td class="l"><b>${esc(o.title)}</b> <span class="muted">комісія ${(o.fee * 100).toFixed(1).replace(".0", "")}%</span></td>
       <td><div class="net"><span class="from">${money(o.list)} →</span><b>${money(o.listNet)}</b></div></td>
       <td>${o.instant ? `<div class="net"><span class="from">${money(o.instant)} →</span><b>${money(o.instantNet)}</b></div>` : `<span class="muted">немає ордерів</span>`}</td></tr>`).join("")}
-    </tbody></table><div class="hint" style="padding:12px 16px 16px">«Виставити» — ставите трохи дешевше за найдешевшу пропозицію й чекаєте покупця. «Одразу» — продаєте в ордер на купівлю. Комісії можна змінити в «Калькуляторах».</div>`;
+    </tbody></table></div><div class="hint" style="padding:12px 16px 16px">«Виставити» — ставите трохи дешевше за найдешевшу пропозицію й чекаєте покупця. «Одразу» — продаєте в ордер на купівлю. Комісії можна змінити в «Калькуляторах».</div>`;
 
   // історія
   let h;
@@ -932,7 +943,7 @@ function pageTools(sub) {
     }
     const opts = sellOptions(rows, F, MARKET_TITLES);
     const best = opts[0];
-    $("#s-out").innerHTML = (best ? `<div class="note-bar" style="border-color:rgba(52,211,153,.3);background:rgba(52,211,153,.06)">🏆 Найвигідніше: <b>${esc(best.title)}</b> — отримаєте <b class="up">${money(best.best)}</b></div>` : "") +
+    $("#s-out").innerHTML = (best ? `<div class="note-bar" style="border-color:rgba(52,211,153,.3);background:rgba(52,211,153,.06)"><span>🏆 Найвигідніше: <b>${esc(best.title)}</b> — отримаєте <b class="up">${money(best.best)}</b></span></div>` : "") +
       `<div class="table-wrap"><table class="t"><thead><tr><th class="l">Маркет</th><th>Комісія</th><th>Виставити → на руки</th><th>Одразу в ордер → на руки</th></tr></thead><tbody>
       ${opts.map((o, k) => `<tr><td class="l"><b>${esc(o.title)}</b></td><td class="muted">${(o.fee * 100).toFixed(1)}%</td>
         <td><div class="net"><span class="from">${money(o.list)} →</span><b>${money(o.listNet)}</b></div></td>

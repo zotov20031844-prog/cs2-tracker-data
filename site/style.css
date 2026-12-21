@@ -363,35 +363,6 @@ footer.foot { color: var(--dim); font-size: 12.5px; margin-top: 36px; text-align
 .user-menu .who { padding: 8px 12px 10px; color: var(--muted); font-size: 12.5px; border-bottom: 1px solid var(--border); margin-bottom: 4px; line-height: 1.45; }
 
 /* ---------- телефон і планшет */
-@media (max-width: 1200px) {
-  .hero, .chart-card, .two { grid-template-columns: 1fr; }
-  .filters { grid-template-columns: 1fr 1fr 1fr; }
-  .filters > :first-child { grid-column: 1 / -1; }
-}
-@media (max-width: 820px) {
-  body { flex-direction: column; }
-  .sidebar { position: sticky; top: 0; width: 100%; height: auto; flex-direction: row; align-items: center; padding: 10px 12px; gap: 10px; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); }
-  .brand { border: 0; padding: 0; }
-  .brand span, .nav-group { display: none; }
-  #nav { flex-direction: row; gap: 2px; }
-  #nav a { padding: 8px 10px; white-space: nowrap; }
-  #nav a i { display: none; }
-  #nav a.on::before { display: none; }
-  .side-foot { margin: 0; flex-direction: row; border: 0; padding: 0; }
-  .side-foot .status { display: none; }
-  .topbar { padding: 10px 14px 0; min-height: 0; }
-  main { padding: 10px 14px 50px; }
-  .page-head h1, .item-head h1 { font-size: 23px; }
-  .wears { grid-template-columns: repeat(2, 1fr); }
-  .modal .form { grid-template-columns: 1fr; }
-  .prices { grid-template-columns: 1fr; gap: 14px; }
-  .prices > div { border-left: 0; padding: 0; }
-  .changes, .steps { grid-template-columns: 1fr; }
-  .slot-grid { grid-template-columns: repeat(2, 1fr); }
-  .filters { grid-template-columns: 1fr 1fr; }
-  .user-chip .nick { max-width: 110px; }
-  .ph { width: 74px; height: 56px; }
-}
 .cmp-photo { display: block; }
 .cmp-photo .ph.big { aspect-ratio: 16/9; max-height: 260px; }
 .t.fees td { padding: 6px 14px; }
@@ -433,4 +404,162 @@ footer.foot { color: var(--dim); font-size: 12.5px; margin-top: 36px; text-align
 .more-menu .mm a { display: flex; gap: 10px; padding: 10px 12px; border-radius: 9px; cursor: pointer; color: #dddce2; }
 .more-menu .mm a:hover { background: rgba(255,255,255,.06); }
 .lang-seg { flex: .8; }
-@media (max-width: 820px) { .stk { margin-left: 88px; } .picker-btn { min-width: 0; } .picker-menu { width: min(330px, 90vw); } }
+
+/* =========================================================
+   АДАПТАЦІЯ: великий ноут → малий ноут → планшет → телефон
+   ========================================================= */
+.nav-more { display: none; }
+.grid > *, .two > *, .hero > *, .chart-card > * { min-width: 0; }
+
+/* малий ноут / великий планшет горизонтально (до 1360px) */
+@media (max-width: 1360px) {
+  main { padding: 6px 28px 60px; }
+  .topbar { padding: 14px 28px 0; }
+  .chart-card { grid-template-columns: 1fr 340px; }
+  .filters { grid-template-columns: repeat(3, minmax(0, 1fr)) 110px 110px auto; }
+  .filters > :first-child { grid-column: 1 / -1; }
+}
+@media (max-width: 1200px) {
+  .hero, .chart-card, .two { grid-template-columns: 1fr; }
+  .hero { grid-template-columns: minmax(260px, 380px) 1fr; }
+  .filters { grid-template-columns: 1fr 1fr 1fr; }
+  .filters > :first-child { grid-column: 1 / -1; }
+  .slot-grid { grid-template-columns: repeat(4, 1fr); }
+}
+
+/* планшет і ноут з маленьким екраном (до 1100px): бокове меню стає вузькою смугою з іконками */
+@media (max-width: 1100px) {
+  .sidebar { width: 76px; padding: 18px 10px; align-items: center; }
+  .brand { padding: 0 0 14px; }
+  .brand > div, .brand span, .nav-group { display: none; }
+  #nav { width: 100%; }
+  #nav a { justify-content: center; padding: 12px 0; }
+  #nav a span { display: none; }
+  #nav a i { width: 22px; height: 22px; } #nav a i svg { width: 21px; height: 21px; }
+  #nav a.on::before { left: -10px; }
+  .side-foot { width: 100%; }
+  .side-row { flex-direction: column; }
+  .seg.small { flex-direction: column; }
+  .side-foot .status { display: none; }
+  .hero { grid-template-columns: 1fr; }
+  .photo-card { max-width: 560px; width: 100%; margin: 0 auto; }
+  .wears { grid-template-columns: repeat(3, 1fr); }
+  .slot-grid { grid-template-columns: repeat(3, 1fr); }
+}
+
+/* вузький планшет вертикально (до 860px) */
+@media (max-width: 860px) {
+  .filters { grid-template-columns: 1fr 1fr; }
+  .steps { grid-template-columns: 1fr; }
+  .kpis { grid-template-columns: 1fr 1fr; }
+  .page-head .tools { width: 100%; }
+  .modal .form { grid-template-columns: 1fr; }
+}
+
+/* ---------- телефон (до 720px) */
+@media (max-width: 720px) {
+  body { flex-direction: column; }
+  html { -webkit-text-size-adjust: 100%; }
+  /* верх: логотип + валюта/мова; аватар — справа */
+  .sidebar { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgba(12, 13, 16, .97); position: sticky; top: 0; width: 100%; height: 56px; flex-direction: row; align-items: center; padding: 0 70px 0 12px; gap: 10px; border-right: 0; border-bottom: 1px solid var(--border); z-index: 30; }
+  .brand { border: 0; padding: 0; }
+  .brand .logo { width: 32px; height: 32px; }
+  .brand > div { display: block; } .brand small { display: none; } .brand b { font-size: 15px; }
+  .side-foot { margin: 0 0 0 auto; padding: 0; border: 0; width: auto; flex-direction: row; }
+  .side-row { flex-direction: row; gap: 6px; }
+  .seg.small { flex-direction: row; padding: 2px; }
+  .seg.small button { padding: 5px 7px; font-size: 12px; }
+  .topbar { position: fixed; top: 0; right: 0; padding: 0 10px; min-height: 56px; z-index: 35; }
+  .user-chip { padding: 3px; gap: 0; }
+  .user-chip .nick, .user-chip .chev { display: none; }
+  .user-chip .sync { position: absolute; right: 1px; bottom: 3px; box-shadow: 0 0 0 2px var(--bg); }
+  .user-chip img, .user-chip .ava { width: 36px; height: 36px; }
+  .user-menu { right: 0; }
+
+  /* низ: панель вкладок як у додатку */
+  #nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; width: 100%; display: grid; grid-template-columns: repeat(5, 1fr); gap: 0;
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); background: rgba(12, 13, 16, .96); border-top: 1px solid var(--border-2);
+    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); overflow: visible; }
+  #nav a, .nav-more { grid-row: 2; flex-direction: column; gap: 3px; padding: 7px 2px; border-radius: 10px; justify-content: center; align-items: center;
+    font-size: 10.5px; font-weight: 600; color: #8f8e99; background: none; border: 0; cursor: pointer; font-family: inherit; min-width: 0; }
+  #nav a span, .nav-more span { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #nav a.on { background: none; color: #fff; }
+  #nav a.on::before { left: 30%; right: 30%; top: -6px; bottom: auto; width: auto; height: 3px; border-radius: 0 0 3px 3px; }
+  .nav-more { display: flex; }
+  .nav-more i { width: 22px; height: 22px; display: grid; place-items: center; color: #6b6a76; } .nav-more svg { width: 21px; height: 21px; }
+  #nav a[data-page="cases"], #nav a[data-page="deals"], #nav a[data-page="compare"], #nav a[data-page="tools"] { display: none; grid-row: 1; }
+  body.more-open #nav a[data-page="cases"], body.more-open #nav a[data-page="deals"],
+  body.more-open #nav a[data-page="compare"], body.more-open #nav a[data-page="tools"] { display: flex; padding: 12px 2px; }
+  body.more-open #nav { box-shadow: 0 -20px 40px rgba(0,0,0,.6); border-radius: 18px 18px 0 0; }
+  body.more-open .nav-more { color: #fff; }
+
+  main { padding: 14px 14px calc(96px + env(safe-area-inset-bottom)); }
+  .page-head { margin-bottom: 16px; gap: 12px; }
+  .page-head h1, .item-head h1 { font-size: 24px; }
+  .page-head .sub { font-size: 13px; }
+  .page-head .tools > *, .page-head .tools select, .page-head .tools .btn { flex: 1 1 auto; }
+  .picker, .picker-btn { width: 100%; }
+  .card { padding: 16px; }
+  .card.flush { padding: 0; }
+  .card.flush > h3 { padding: 14px 14px 0; }
+  .kpis { gap: 10px; }
+  .kpi { padding: 14px; }
+  .kpi .val { font-size: 22px; }
+  .kpi .note { font-size: 12px; }
+  .grid { gap: 12px; }
+  .filters { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .input.search { min-width: 0; }
+  .input, select.input { height: 44px; font-size: 16px; }    /* 16px — щоб iPhone не збільшував сторінку */
+  .btn { padding: 11px 15px; }
+  .seg:not(.small) { width: 100%; overflow-x: auto; } .seg:not(.small) > * { flex: 1; justify-content: center; }
+
+  /* таблиці → картки */
+  .table-wrap { overflow: visible; }
+  table.t, .t tbody { display: block; }
+  .t thead { display: none; }
+  .t tbody tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 12px; padding: 14px; border-bottom: 1px solid rgba(255,255,255,.06); }
+  .t tbody tr:hover { background: none; }
+  .t tbody tr:active { background: rgba(255, 122, 26, .06); }
+  .t td { display: block; padding: 0; border: 0; text-align: left; white-space: normal; min-width: 0; }
+  .t td::before { display: block; margin-bottom: 3px; content: attr(data-l); color: var(--dim); font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
+  .t td[data-l=""]::before { display: none; }
+  .t td:first-child { grid-column: 1 / -1; }
+  .t td:first-child::before { display: none; }
+  .t td:first-child > * { text-align: left; }
+  .t td:has(.ph) { grid-column: 1 / -1; }
+  .t td:has(.ph)::before { display: none; }
+  .t td .net { justify-content: flex-start; flex-wrap: wrap; gap: 4px 6px; }
+  .t td .net > * { white-space: nowrap; }
+  .t td:empty { display: none; }
+  .t td .spark, .t td canvas, .t td svg.spark { max-width: 100%; }
+  .t td input.input { width: 100%; }
+  .cmp-table tbody tr { grid-template-columns: 1fr 1fr 1fr; }
+  .cmp-table td:first-child { color: var(--text-2); font-weight: 700; }
+
+  .ph { width: 72px; height: 54px; }
+  .stk { margin: 6px 0 0 84px; flex-wrap: wrap; }
+  .hero { gap: 12px; }
+  .prices { grid-template-columns: 1fr 1fr; gap: 14px; }
+  .prices > div { border-left: 0; padding: 0; }
+  .prices > div:nth-child(3) { grid-column: 1 / -1; }
+  .changes { grid-template-columns: 1fr; gap: 6px; }
+  .facts { grid-template-columns: 1fr 1fr; }
+  .wears { grid-template-columns: 1fr 1fr; }
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .slot-grid { grid-template-columns: repeat(2, 1fr); }
+  .steps { gap: 8px; }
+  .chart, .chart-box { height: 240px; }
+
+  /* меню вибору ціни, «Ще» і профіль — шторка знизу */
+  .picker-menu, .more-menu .mm { position: fixed; left: 8px; right: 8px; top: auto; bottom: calc(76px + env(safe-area-inset-bottom)); width: auto; max-height: 68vh; z-index: 60; }
+  .toast { bottom: calc(90px + env(safe-area-inset-bottom)) !important; }
+}
+@media (max-width: 380px) {
+  .brand > div { display: none; }
+  .t tbody tr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpis { grid-template-columns: 1fr; }
+  .tiles { grid-template-columns: 1fr 1fr; }
+}
+/* на сенсорних екранах наведення не потрібне */
+@media (hover: none) { .t tbody tr:hover { background: none; } }
+@media (max-width: 1500px) and (min-width: 721px) { #sellbox .t td.l .muted { display: block; font-size: 12px; } #sellbox .t td { padding: 10px 10px; } }

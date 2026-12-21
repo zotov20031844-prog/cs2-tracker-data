@@ -85,11 +85,13 @@ export function lineChart(box, series, { percent = false } = {}) {
     }
     const spanDays = (x1 - x0) / 86400e3;
     g.textAlign = "center";
-    for (let i = 0; i <= 5; i++) {
-      const t = x0 + (x1 - x0) * i / 5, d = new Date(t);
+    const nx = W < 520 ? 2 : W < 820 ? 3 : 5;                 // на вузькому екрані менше підписів, щоб не налазили
+    for (let i = 0; i <= nx; i++) {
+      const t = x0 + (x1 - x0) * i / nx, d = new Date(t);
       const lbl = spanDays <= 3 ? d.toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })
         : d.toLocaleDateString("uk-UA", { day: "2-digit", month: "short", ...(spanDays > 300 ? { year: "2-digit" } : {}) });
-      g.fillText(lbl, Math.min(Math.max(X(t), pad.l + 30), W - pad.r - 30), H - 8);
+      g.textAlign = i === 0 ? "left" : i === nx ? "right" : "center";
+      g.fillText(lbl, i === 0 ? pad.l : i === nx ? W - pad.r : X(t), H - 8);
     }
     for (const s of active) {
       const pts = s.points.map(([x, y]) => [X(x), Y(y)]);
