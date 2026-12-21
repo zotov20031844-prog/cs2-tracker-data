@@ -194,7 +194,18 @@ class SettingsTab(QWidget):
         content = QWidget()
         layout = QVBoxLayout(content)
         layout.setSizeConstraint(QVBoxLayout.SetMinimumSize)   # не стискати текст підказок
-        for box in (box_update, box_money, box_steam, box_filters, box_notify, box_history, box_data):
+        box_theme, f = group("Вигляд")
+        from ui import theme
+        self.palette_combo = QComboBox()
+        for key, pal in theme.PALETTES.items():
+            self.palette_combo.addItem(pal["title"], key)
+        self.palette_combo.setCurrentIndex(max(self.palette_combo.findData(theme.PALETTE_NAME), 0))
+        self.palette_combo.currentIndexChanged.connect(
+            lambda: db.set_setting(theme.PALETTE_KEY, self.palette_combo.currentData()))
+        f.addRow("Кольорова тема:", self.palette_combo)
+        f.addRow(hint("Нова тема застосується після перезапуску програми."))
+
+        for box in (box_theme, box_update, box_money, box_steam, box_filters, box_notify, box_history, box_data):
             box.setMaximumWidth(900)
             layout.addWidget(box)
         layout.addStretch()

@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QSizePolicy, QStyle,
 import currency
 import db
 from api import steam
-from ui.theme import BORDER, GREEN, MUTED, RED, SURFACE_2, TEXT, TEXT_2
+from ui.theme import BORDER, BORDER_STRONG, GREEN, MUTED, RED, SURFACE, SURFACE_2, TEXT, TEXT_2
 
 ICON_DIR = os.path.join(db.DATA_DIR, "icons")
 PHOTO_ROLE = Qt.UserRole + 20      # icon_url предмета
@@ -477,7 +477,7 @@ class BarsWidget(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(SURFACE_2))
             p.drawRoundedRect(track, 4, 4)
-            p.setBrush(QColor(GREEN) if best else QColor("#6c6a65"))
+            p.setBrush(QColor(GREEN) if best else QColor(BORDER_STRONG))
             p.drawRoundedRect(QRectF(bar_left, y + 9, bar_w * value / top, 8), 4, 4)
             p.setPen(QColor(GREEN) if best else QColor(TEXT))
             p.drawText(QRectF(self.width() - value_w, y, value_w, 26), Qt.AlignRight | Qt.AlignVCenter,
@@ -598,7 +598,7 @@ class SparkWidget(QWidget):
         lo, hi = min(self.values), max(self.values)
         span = (hi - lo) or 1
         y = rect.y() + 2 + (rect.height() - 4) * (1 - (self.values[-1] - lo) / span)
-        p.setPen(QPen(QColor("#1b1b1b"), 2))
+        p.setPen(QPen(QColor(SURFACE), 2))
         p.setBrush(color)
         p.drawEllipse(QPointF(rect.right(), y), 4.5, 4.5)
         p.end()

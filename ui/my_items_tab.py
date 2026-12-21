@@ -18,7 +18,7 @@ import db
 from api import steam, steam_session
 from ui.chart_window import show_chart
 from api import ext_history, steam_history
-from ui.theme import GREEN, JUNK, MUTED, PORTFOLIO_LINE, RED, fill_brush, style_plot
+from ui.theme import SURFACE, GREEN, JUNK, MUTED, PORTFOLIO_LINE, RED, fill_brush, style_plot
 from ui.widgets import (NameDelegate, PHOTO_ROLE, RARITY_ROLE, SPARK_ROLE, IconCache, PhotoDelegate, SellPanel,
                         SparklineDelegate, schedule_once)
 
@@ -414,7 +414,7 @@ class MyItemsTab(QWidget):
         self.fill = pg.FillBetweenItem(self.curve, self.base_curve, brush=fill_brush(PORTFOLIO_LINE, 22))
         self.plot.addItem(self.fill)
         self.end_dot = pg.ScatterPlotItem(size=9, brush=pg.mkBrush(PORTFOLIO_LINE),
-                                          pen=pg.mkPen("#1b1b1b", width=2))
+                                          pen=pg.mkPen(SURFACE, width=2))
         self.plot.addItem(self.end_dot)
         chart_layout.addLayout(chart_head)
         chart_layout.addWidget(self.plot, 1)

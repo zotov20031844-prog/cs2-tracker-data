@@ -189,7 +189,7 @@ class RangeBar(QWidget):
 
         gradient = QLinearGradient(x0, 0, x0 + w, 0)
         gradient.setColorAt(0, QColor(GREEN))
-        gradient.setColorAt(0.5, QColor("#8a877f"))
+        gradient.setColorAt(0.5, QColor(MUTED))
         gradient.setColorAt(1, QColor(RED))
         p.setPen(Qt.NoPen)
         p.setBrush(gradient)
@@ -416,7 +416,7 @@ class ItemPage(QWidget):
         # Підписи ціни прямо на лініях біля курсора + дата внизу вертикальної лінії
         self.hover_labels = {}
         for key, (_, color, _) in LINES.items():
-            label = pg.TextItem(color="#141414", fill=pg.mkBrush(color), border=pg.mkPen(color))
+            label = pg.TextItem(color=BG, fill=pg.mkBrush(color), border=pg.mkPen(color))
             label.setFont(QFont(FONT_FAMILY, 10, QFont.DemiBold))
             label.setZValue(50)
             label.hide()
@@ -968,7 +968,7 @@ class ItemPage(QWidget):
                 item = QTableWidgetItem(text)
                 item.setTextAlignment(int(Qt.AlignCenter))
                 if key == selected_key:
-                    item.setBackground(QColor("#222228"))
+                    item.setBackground(QColor(SURFACE_2))
                 self.stats.setItem(row, col, item)
 
     def draw(self):
