@@ -211,7 +211,15 @@ class SettingsTab(QWidget):
         self.background_combo.currentIndexChanged.connect(
             lambda: db.set_setting(background.BACKGROUND_KEY, self.background_combo.currentData()))
         f.addRow("Задній фон:", self.background_combo)
-        f.addRow(hint("Нова тема застосується після перезапуску програми."))
+        from ui import snow
+        self.snow_combo = QComboBox()
+        for key, title in snow.SNOW_MODES.items():
+            self.snow_combo.addItem(title, key)
+        self.snow_combo.setCurrentIndex(max(self.snow_combo.findData(snow.snow_mode()), 0))
+        self.snow_combo.currentIndexChanged.connect(
+            lambda: db.set_setting(snow.SNOW_KEY, self.snow_combo.currentData()))
+        f.addRow("Сніг:", self.snow_combo)
+        f.addRow(hint("Тема, фон і сніг застосуються після перезапуску програми."))
 
         for box in (box_theme, box_update, box_money, box_steam, box_filters, box_notify, box_history, box_data):
             box.setMaximumWidth(900)

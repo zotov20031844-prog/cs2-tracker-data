@@ -22,7 +22,7 @@ BACKGROUNDS = {
     "plain": "Без візерунка",
 }
 BACKGROUND_KEY = "theme_background"
-DEFAULT_BACKGROUND = "glow"
+DEFAULT_BACKGROUND = "mesh"
 
 
 def chosen_background():

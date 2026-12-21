@@ -269,6 +269,8 @@ def rounded_photo(pix, width, height, radius=6, dpr=1.0, glow=None):
         scaled.setDevicePixelRatio(dpr)
         sw, sh = scaled.width() / dpr, scaled.height() / dpr
         p.drawPixmap(QPointF((width - sw) / 2, (height - sh) / 2), scaled)
+    from ui.snow import add_photo_cap
+    add_photo_cap(p, width, height, radius)
     p.end()
     return canvas
 

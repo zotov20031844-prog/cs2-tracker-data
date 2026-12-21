@@ -98,6 +98,8 @@ class ChartWindow(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(backdrop)
+        from ui.snow import attach_snow
+        self.snow = attach_snow(backdrop)
         self.go(name)
 
     def go(self, name):

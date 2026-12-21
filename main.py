@@ -258,6 +258,8 @@ class MainWindow(QMainWindow):
         root_layout.addWidget(sidebar)
         root_layout.addWidget(content, 1)
         self.setCentralWidget(root)
+        from ui.snow import attach_snow
+        self.snow = attach_snow(root)      # сніг і снігові шапки (вимикається в «Налаштуваннях»)
 
         saved = db.get_setting(PAGE_KEY, "2") or "2"
         start_page = int(saved.split(":")[1]) if saved.startswith(self.PAGES_VERSION + ":") else (
