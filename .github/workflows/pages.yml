@@ -1,12 +1,7 @@
-name: Сайт (GitHub Pages)
+name: Сайт (GitHub Pages, запасний — запуск вручну)
 
 on:
-  push:
-    branches: [main]
-    paths: ["site/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
-  schedule:
-    - cron: "37 * * * *"     # щогодини — сайт підніметься сам, щойно в налаштуваннях увімкнуть Pages
 
 permissions:
   contents: read
