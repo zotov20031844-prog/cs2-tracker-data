@@ -71,6 +71,7 @@ function renderSteamBox() {
 }
 
 function setupSidebar() {
+  document.body.dataset.bg = new URLSearchParams(location.search).get("bg") || localStorage.getItem("bg") || "mesh";
   steamLoginReturn();
   renderSteamBox();
   $$("#currency-seg button").forEach(b => {
