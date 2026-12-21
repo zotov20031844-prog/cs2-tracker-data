@@ -1,6 +1,6 @@
 // CS2 Tracker — запасна адреса на Cloudflare Workers. Основна — cs2tracker.pages.dev (functions/).
 // Логіка спільна: functions/_steam.js.
-import { json, steamRedirect, steamCallback, inventory, profile, validId, allowed, clearSession } from "../functions/_steam.js";
+import { json, steamRedirect, steamCallback, inventory, inventoryPush, profile, validId, allowed, clearSession } from "../functions/_steam.js";
 
 export default {
   async fetch(request, env, ctx) {
@@ -13,6 +13,7 @@ export default {
         if (origin && origin !== url.origin) return json({ error: "origin" }, 403);
         return json({ ok: true }, 200, { "set-cookie": clearSession() });
       }
+      if (url.pathname === "/api/inventory-push" && request.method === "POST") return await inventoryPush(request, env);
       let m = url.pathname.match(/^\/api\/(inventory|profile)\/(\d+)$/);
       if (m) {
         if (request.method !== "GET") return json({ error: "method" }, 405);

@@ -10,53 +10,57 @@ concurrency:
   group: cloudflare
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   deploy:
+    # Основна адреса: cs2tracker.pages.dev (Pages + functions/), запасна: cs2tracker.<акаунт>.workers.dev (worker/)
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Чи додані ключі Cloudflare
-        id: check
-        env:
-          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          if [ -z "$TOKEN" ] || [ -z "$ACCOUNT" ]; then
-            echo "Секрети CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID ще не додані — пропускаю."
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Розгорнути на Cloudflare
-        if: steps.check.outputs.ready == 'true'
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: deploy
-      - name: Ключ сесій входу (робиться з токена, ніде не зберігається у відкритому вигляді)
-        if: steps.check.outputs.ready == 'true'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          printf '%s' "$CLOUDFLARE_API_TOKEN:cs2t-session-v1" | sha256sum | cut -d' ' -f1 | npx --yes wrangler@4 secret put SESSION_SECRET || echo "Не вдалося задати ключ сесій — сайт працює без них"
-
-  pages:
-    # Основна адреса: cs2tracker.pages.dev (Cloudflare Pages + функції входу через Steam у functions/)
-    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      GH_DISPATCH_TOKEN: ${{ secrets.GH_DISPATCH_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Розгорнути на Cloudflare Pages
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Перевірка ключів
         run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then echo "Немає ключів Cloudflare — пропускаю"; exit 0; fi
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then echo "Немає ключів Cloudflare — пропускаю"; exit 1; fi
+          [ -n "$GH_DISPATCH_TOKEN" ] && echo "Токен GitHub для інвентаря є" || echo "Токена GitHub для інвентаря ще немає — запасний шлях вимкнений"
+
+      - name: Сховище інвентарів (Cloudflare KV)
+        id: kv
+        run: |
+          find_id() { npx --yes wrangler@4 kv namespace list 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const a=JSON.parse(s.slice(s.indexOf("[")));const n=a.find(x=>/cs2tracker-inv$/.test(x.title));if(n)console.log(n.id)}catch{}})'; }
+          ID=$(find_id)
+          if [ -z "$ID" ]; then npx --yes wrangler@4 kv namespace create cs2tracker-inv || true; ID=$(find_id); fi
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
+          [ -n "$ID" ] && echo "KV готове" || echo "Не вдалося створити KV — запасний шлях вимкнений"
+
+      - name: Ключі (робляться з токена, у відкритому вигляді ніде не зберігаються)
+        id: keys
+        run: |
+          echo "::add-mask::$(printf '%s' "$CLOUDFLARE_API_TOKEN:cs2t-session-v1" | sha256sum | cut -d' ' -f1)"
+          echo "::add-mask::$(printf '%s' "$CLOUDFLARE_API_TOKEN:cs2t-push-v1" | sha256sum | cut -d' ' -f1)"
+
+      - name: Запасна адреса (Workers)
+        run: |
+          if [ -n "${{ steps.kv.outputs.id }}" ]; then printf '\n[[kv_namespaces]]\nbinding = "INV"\nid = "%s"\n' "${{ steps.kv.outputs.id }}" >> wrangler.toml; fi
+          npx --yes wrangler@4 deploy
+          printf '%s' "$CLOUDFLARE_API_TOKEN:cs2t-session-v1" | sha256sum | cut -d' ' -f1 | npx --yes wrangler@4 secret put SESSION_SECRET || true
+          printf '%s' "$CLOUDFLARE_API_TOKEN:cs2t-push-v1" | sha256sum | cut -d' ' -f1 | npx --yes wrangler@4 secret put PUSH_SECRET || true
+          if [ -n "$GH_DISPATCH_TOKEN" ]; then printf '%s' "$GH_DISPATCH_TOKEN" | npx --yes wrangler@4 secret put GH_TOKEN || true; fi
+
+      - name: Основна адреса (Pages)
+        run: |
           mkdir -p /tmp/build && cp -r site functions /tmp/build/ && cd /tmp/build
+          printf 'name = "cs2tracker"\npages_build_output_dir = "site"\ncompatibility_date = "2026-12-01"\n' > wrangler.toml
+          if [ -n "${{ steps.kv.outputs.id }}" ]; then printf '\n[[kv_namespaces]]\nbinding = "INV"\nid = "%s"\n' "${{ steps.kv.outputs.id }}" >> wrangler.toml; fi
           npx --yes wrangler@4 pages project create cs2tracker --production-branch main || true
-          printf '%s' "$CLOUDFLARE_API_TOKEN:cs2t-session-v1" | sha256sum | cut -d' ' -f1 | npx --yes wrangler@4 pages secret put SESSION_SECRET --project-name cs2tracker || echo "Не вдалося задати ключ сесій — сайт працює без них"
+          printf '%s' "$CLOUDFLARE_API_TOKEN:cs2t-session-v1" | sha256sum | cut -d' ' -f1 | npx --yes wrangler@4 pages secret put SESSION_SECRET --project-name cs2tracker || true
+          printf '%s' "$CLOUDFLARE_API_TOKEN:cs2t-push-v1" | sha256sum | cut -d' ' -f1 | npx --yes wrangler@4 pages secret put PUSH_SECRET --project-name cs2tracker || true
+          if [ -n "$GH_DISPATCH_TOKEN" ]; then printf '%s' "$GH_DISPATCH_TOKEN" | npx --yes wrangler@4 pages secret put GH_TOKEN --project-name cs2tracker || true; fi
           npx --yes wrangler@4 pages deploy site --project-name cs2tracker --branch main --commit-dirty=true

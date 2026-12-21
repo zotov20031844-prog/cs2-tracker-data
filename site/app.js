@@ -61,7 +61,7 @@ const safeAvatar = u => (typeof u === "string" && /^https:\/\/avatars\.(cloudfla
 
 function syncText() {
   const s = store.get("steam_sync", null);
-  if (SYNC.busy) return "Підтягую інвентар зі Steam…";
+  if (SYNC.busy || SYNC.waiting) return "Підтягую інвентар зі Steam…";
   if (!s) return "Інвентар ще не завантажено";
   const t = new Date(s.t * 1000).toLocaleTimeString("uk-UA", { hour: "2-digit", minute: "2-digit" });
   return s.ok ? `Інвентар оновлено о ${t}` : `Steam не відповів о ${t}, спробую ще`;
@@ -75,7 +75,7 @@ async function renderSteamBox() {
     const s = store.get("steam_sync", null);
     const av = safeAvatar(p.avatarSmall || p.avatar);
     box.innerHTML = `<div class="user-chip" id="uchip" title="${esc(syncText())}">${av ? `<img src="${esc(av)}" alt="" referrerpolicy="no-referrer">` : `<span class="ava"></span>`}
-      <span class="nick">${esc(p.name)}</span><span class="sync ${SYNC.busy ? "busy" : s && !s.ok ? "err" : ""}"></span><span class="chev">▾</span>
+      <span class="nick">${esc(p.name)}</span><span class="sync ${SYNC.busy || SYNC.waiting ? "busy" : s && !s.ok ? "err" : ""}"></span><span class="chev">▾</span>
       <div class="user-menu"><div class="who">Ви ввійшли через Steam<br>${esc(syncText())}</div>
         <a href="#/my">${STEAM_SVG.replace("<svg", '<svg width="16" height="16"')} Мої скіни</a>
         <a href="https://steamcommunity.com/profiles/${id}" target="_blank" rel="noopener noreferrer">↗ Профіль у Steam</a>
@@ -121,13 +121,14 @@ function pageLogin(id) {
 
 // ---------------------------------------------------------------- автоматичне підтягування інвентаря
 
-const SYNC = { busy: false, timer: null, tries: 0 };
+const SYNC = { busy: false, waiting: false, timer: null, tries: 0 };
 async function steamSync(force = false) {
   const id = loggedIn();
   if (!id || !SERVER || SYNC.busy) return;
   const last = store.get("steam_sync", null);
   if (!force && last?.ok && Date.now() / 1000 - last.t < 600) return;      // частіше ніж раз на 10 хв не треба
-  SYNC.busy = true; renderSteamBox(); refreshMy();
+  const wasWaiting = SYNC.waiting;
+  SYNC.busy = true; renderSteamBox(); if (!wasWaiting) refreshMy();
   let res = null;
   try {
     const r = await fetch(`/api/inventory/${id}`, { headers: { accept: "application/json" } });
@@ -143,9 +144,19 @@ async function steamSync(force = false) {
   if (res && res.items && typeof res.items === "object") {
     const m = mergeInventory(res.items);
     store.set("steam_sync", { t: Math.floor(Date.now() / 1000), ok: true, count: m.total, stale: !!res.stale });
-    SYNC.tries = 0;
     if (m.added && !force) toast(`Нові предмети в інвентарі: ${m.added}`);
+  }
+  if (res?.pending) {
+    // Steam заблокував сервер — інвентар завантажує запасний шлях (до хвилини). Тихо питаємо ще раз.
+    SYNC.waiting = true;
+    if (SYNC.tries++ < 20) { clearTimeout(SYNC.timer); SYNC.timer = setTimeout(() => steamSync(true), 8000); }
+    else SYNC.waiting = false;
+    renderSteamBox(); if (!wasWaiting || res.items) refreshMy();
+    return;
+  } else if (res?.items) {
+    SYNC.waiting = false; SYNC.tries = 0;
   } else {
+    SYNC.waiting = false;
     store.set("steam_sync", { t: Math.floor(Date.now() / 1000), ok: false, error: res?.error === "private" ? "private" : "busy" });
     if (res?.error !== "private" && SYNC.tries < 6) {                          // тихо пробуємо ще: 30 с, 1 хв, 2 хв…
       clearTimeout(SYNC.timer);
@@ -563,7 +574,7 @@ function myNotice() {
   if (!SERVER) return "";
   if (!loggedIn()) return `<div class="note-bar">${STEAM_SVG.replace("<svg", '<svg width="20" height="20"')}<div class="grow" style="flex:1">Увійдіть через Steam — інвентар підтягнеться сам і оновлюватиметься щоразу, коли відкриваєте сайт.</div>${steamButton()}</div>`;
   const s = store.get("steam_sync", null);
-  if (SYNC.busy) return `<div class="note-bar"><div class="spinner"></div>Підтягую інвентар зі Steam…</div>`;
+  if (SYNC.busy || SYNC.waiting) return `<div class="note-bar"><div class="spinner"></div>Підтягую інвентар зі Steam… ${SYNC.waiting ? "Steam зараз повільний, це може зайняти до хвилини." : ""}</div>`;
   if (s && !s.ok && s.error === "private") return `<div class="note-bar warn"><b>Інвентар прихований.</b>&nbsp;Відкрийте Steam → Профіль → Редагувати профіль → Приватність → «Інвентар: Публічний». Сайт перевірить ще раз сам.<div style="flex:1"></div><a class="btn sm" target="_blank" rel="noopener noreferrer" href="https://steamcommunity.com/my/edit/settings">Налаштування Steam ↗</a></div>`;
   if (s && !s.ok) return `<div class="note-bar warn">Steam зараз не відповідає. Показую збережений список, а інвентар підтягнеться сам, щойно Steam відповість.</div>`;
   return "";

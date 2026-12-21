@@ -142,35 +142,15 @@ function countNew(data, counts) {
   }
 }
 
-async function inventoryNew(steamid) {
+async function inventoryNew(steamid, tries = 4) {
   const counts = {};
   let start = null;
   for (let page = 0; page < 10; page++) {
-    const r = await steamGet(`https://steamcommunity.com/inventory/${steamid}/730/2?l=english&count=1000` + (start ? `&start_assetid=${start}` : ""));
+    const r = await steamGet(`https://steamcommunity.com/inventory/${steamid}/730/2?l=english&count=1000` + (start ? `&start_assetid=${start}` : ""), tries);
     if (r.status === 403 || r.status === 401) return { error: "private" };
     if (!r.ok) return { error: r.status === 429 ? "rate_limit" : "steam", status: r.status };
     const data = await r.json().catch(() => null);
     if (!data) return { error: "private" };
-    if (data.assets && data.descriptions) countNew(data, counts);
-    if (!data.more_items || !data.last_assetid) break;
-    start = data.last_assetid;
-  }
-  return { items: counts };
-}
-
-// Офіційний Steam Web API (якщо власник сайту додав ключ STEAM_API_KEY у Cloudflare). Ключ бачить лише сервер.
-async function inventoryApi(steamid, key) {
-  const counts = {};
-  let start = null;
-  for (let page = 0; page < 10; page++) {
-    const q = new URLSearchParams({ key, steamid, appid: "730", contextid: "2", get_descriptions: "true", language: "english", count: "2000" });
-    if (start) q.set("start_assetid", start);
-    const r = await steamGet(`https://api.steampowered.com/IEconService/GetInventoryItemsWithDescriptions/v1/?${q}`, 3);
-    if (r.status === 403 || r.status === 401) return { error: "api_denied", status: r.status };
-    if (!r.ok) return { error: r.status === 429 ? "rate_limit" : "steam", status: r.status };
-    const data = (await r.json().catch(() => null))?.response;
-    if (!data) return { error: "steam" };
-    if (!data.assets && !data.total_inventory_count) return page ? { items: counts } : { error: "private" };
     if (data.assets && data.descriptions) countNew(data, counts);
     if (!data.more_items || !data.last_assetid) break;
     start = data.last_assetid;
@@ -193,24 +173,79 @@ async function inventoryLegacy(steamid) {
   return { items: counts };
 }
 
+// ---------------------------------------------------------------- запасний шлях через GitHub
+// Steam часто блокує сервери Cloudflare («забагато запитів»). Тоді сервер просить завдання GitHub
+// (.github/workflows/inventory.yml) завантажити публічний інвентар і передати його сюди (/api/inventory-push).
+// SteamID у запиті зашифрований, щоб його не було видно в публічному журналі GitHub.
+const REPO = "zotov20031844-prog/cs2-tracker-data";
+const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+async function encKey(secret) {
+  const raw = await crypto.subtle.digest("SHA-256", enc.encode(secret + ":enc"));
+  return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt"]);
+}
+async function dispatch(env, steamid) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await encKey(env.PUSH_SECRET), enc.encode(JSON.stringify({ id: steamid, t: Math.floor(Date.now() / 1000) })));
+  const req = b64u(iv) + "." + b64u(ct);
+  const r = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/inventory.yml/dispatches`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${env.GH_TOKEN}`, accept: "application/vnd.github+json", "user-agent": "cs2tracker", "x-github-api-version": "2022-11-28" },
+    body: JSON.stringify({ ref: "main", inputs: { req } }),
+  });
+  return r.status === 204;
+}
+const relayReady = env => !!(env.INV && env.GH_TOKEN && env.PUSH_SECRET);
+
+/** Приймає інвентар від завдання GitHub. */
+export async function inventoryPush(request, env) {
+  if (!env.INV || !env.PUSH_SECRET) return json({ error: "off" }, 503);
+  if (!safeEqual(request.headers.get("x-push-key") || "", env.PUSH_SECRET)) return json({ error: "auth" }, 401);
+  const body = await request.json().catch(() => null);
+  if (!body || !validId(body.id)) return json({ error: "bad" }, 400);
+  let rec;
+  if (body.error === "private") rec = { error: "private", ts: Math.floor(Date.now() / 1000) };
+  else {
+    if (!body.items || typeof body.items !== "object") return json({ error: "bad" }, 400);
+    const items = {};
+    for (const [n, q] of Object.entries(body.items).slice(0, 5000)) {
+      if (typeof n === "string" && n.length <= 200) items[n] = Math.max(1, Math.min(100000, parseInt(q) || 1));
+    }
+    rec = { items, ts: Math.floor(Date.now() / 1000) };
+  }
+  await env.INV.put(`inv:${body.id}`, JSON.stringify(rec), { expirationTtl: 30 * 86400 });
+  await env.INV.delete(`disp:${body.id}`);
+  return json({ ok: true });
+}
+
 export async function inventory(steamid, ctx, env = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  const saved = env.INV ? await env.INV.get(`inv:${steamid}`, "json").catch(() => null) : null;
+  if (saved && now - saved.ts < 600) {                                   // свіже (до 10 хв) — віддаємо одразу
+    return saved.items ? json({ steamid, items: saved.items, ts: saved.ts }) : json({ error: saved.error || "private" });
+  }
   const fresh = await cached(`inventory/${steamid}`, 300, ctx, async () => {
-    let res = env.STEAM_API_KEY ? await inventoryApi(steamid, env.STEAM_API_KEY) : { error: "no_key" };
-    if (res.error && res.error !== "private") res = await inventoryNew(steamid);
-    if (res.error && res.error !== "private") {
+    let res = await inventoryNew(steamid, relayReady(env) ? 1 : 4);
+    if (res.error && res.error !== "private" && !relayReady(env)) {
       const legacy = await inventoryLegacy(steamid);
       if (!legacy.error) res = legacy;
     }
-    if (!res.error) res = { steamid, ...res, ts: Math.floor(Date.now() / 1000) };
+    if (!res.error) res = { steamid, ...res, ts: now };
     return res;
   });
-  // запасна копія останнього вдалого інвентаря (на добу), якщо Steam тимчасово не відповідає
-  const cache = caches.default, backup = new Request(`https://cache.cs2tracker/inventory-last/${steamid}`);
   if (fresh.items) {
-    ctx.waitUntil(cache.put(backup, new Response(JSON.stringify(fresh), { headers: { "cache-control": "public, max-age=604800" } })));
+    if (env.INV) ctx.waitUntil(env.INV.put(`inv:${steamid}`, JSON.stringify({ items: fresh.items, ts: fresh.ts }), { expirationTtl: 30 * 86400 }));
     return json({ steamid: fresh.steamid, items: fresh.items, ts: fresh.ts });
   }
-  const old = await cache.match(backup);
-  if (old && fresh.error !== "private") return json({ ...(await old.json()), stale: true });
+  if (fresh.error === "private") return json({ error: "private" });
+  if (relayReady(env)) {
+    // просимо GitHub (не частіше ніж раз на 2 хв для одного акаунта)
+    if (!(await env.INV.get(`disp:${steamid}`))) {
+      const ok = await dispatch(env, steamid).catch(() => false);
+      if (ok) await env.INV.put(`disp:${steamid}`, "1", { expirationTtl: 120 });
+      else return saved?.items ? json({ steamid, items: saved.items, ts: saved.ts, stale: true }) : json({ error: "relay" });
+    }
+    return saved?.items ? json({ steamid, items: saved.items, ts: saved.ts, stale: true, pending: true }) : json({ pending: true });
+  }
+  if (saved?.items) return json({ steamid, items: saved.items, ts: saved.ts, stale: true });
   return json(fresh);
 }

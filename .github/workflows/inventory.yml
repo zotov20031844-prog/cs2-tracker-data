@@ -1,0 +1,29 @@
+name: Інвентар Steam для сайту
+
+# Запускається сайтом (кнопок немає), коли Steam блокує сервер Cloudflare.
+on:
+  workflow_dispatch:
+    inputs:
+      req:
+        description: "Зашифрований запит сайту"
+        required: true
+
+run-name: Інвентар для сайту
+permissions: {}
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Завантажити інвентар і передати на сайт
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          REQ: ${{ inputs.req }}
+        run: node .github/scripts/inventory.mjs
