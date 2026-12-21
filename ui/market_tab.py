@@ -295,7 +295,7 @@ class MarketTab(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(48)
+        self.table.verticalHeader().setDefaultSectionSize(58)
         self.table.setShowGrid(False)
         self.table.setItemDelegateForColumn(COL_PHOTO, PhotoDelegate(self.table, QSize(56, 40)))
         self.table.setItemDelegateForColumn(COL_NAME, NameDelegate(self.table))

@@ -359,7 +359,7 @@ class MyItemsTab(QWidget):
         self.table.setColumnWidth(COL_BUY, 110)
         self.table.setColumnWidth(COL_SELL, 125)
         for col in (COL_24H, COL_7D, COL_30D, COL_SINCE):   # два рядки: «+5.0%» і «$20.00 → $21.00»
-            self.table.setColumnWidth(col, 135)
+            self.table.setColumnWidth(col, 150)
         self.table.setColumnWidth(COL_NAME, 250)
         self.table.setWordWrap(True)
         self.table.setColumnWidth(COL_TREND, 140)

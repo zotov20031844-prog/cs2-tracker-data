@@ -59,7 +59,7 @@ class ItemSearch(QLineEdit):
         QTimer.singleShot(0, self.clear)
 
 
-def make_table(headers, photo_col=0, name_col=1, spark_col=None, row_height=52):
+def make_table(headers, photo_col=0, name_col=1, spark_col=None, row_height=58):
     """Таблиця в стилі програми: фото, назва у два рядки, (міні-графік)."""
     table = QTableWidget(0, len(headers))
     table.setHorizontalHeaderLabels(headers)

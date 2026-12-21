@@ -245,8 +245,8 @@ class MainWindow(QMainWindow):
 
         content = QWidget()
         content_layout = QVBoxLayout(content)
-        content_layout.setContentsMargins(24, 18, 24, 18)
-        content_layout.setSpacing(14)
+        content_layout.setContentsMargins(36, 26, 36, 24)
+        content_layout.setSpacing(20)
         content_layout.addLayout(top)
         content_layout.addWidget(self.stack, 1)
 

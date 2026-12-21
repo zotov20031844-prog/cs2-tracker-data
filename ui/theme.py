@@ -1,6 +1,7 @@
 """Оформлення всієї програми: кольори, шрифти, стилі віджетів.
 
-Спокійна «графітова» тема: теплі сірі відтінки, без неонових градієнтів і світіння.
+Мінімалістична тема (у дусі Apple / Linear): майже чорний фон, сірі картки з тонкою рамкою,
+багато повітря, системний шрифт, без градієнтів і світіння.
 Колір використовується лише там, де він щось означає: зелений — ріст, червоний — падіння.
 Усі кольори зібрані тут, щоб інші файли брали їх звідси, а не вписували самі.
 """
@@ -11,21 +12,21 @@ import pyqtgraph as pg
 from PySide6.QtGui import QColor, QFont, QPalette
 
 # ---- основні кольори
-BG = "#141414"           # фон вікна
-SIDEBAR = "#101010"      # ліва панель з меню
-SURFACE = "#1b1b1b"      # картки, таблиці
-SURFACE_2 = "#232323"    # поля вводу, кнопки, наведення
-BORDER = "#2a2a2a"       # тонкі рамки
-BORDER_STRONG = "#3a3a3a"
-TEXT = "#e7e5e0"         # основний текст (теплий білий)
-TEXT_2 = "#b6b3ac"       # другорядний текст
-MUTED = "#85827b"        # підписи, підказки
-JUNK = "#5f5d58"         # дешеві предмети без статистики
+BG = "#0b0b0d"           # фон вікна
+SIDEBAR = "#0b0b0d"      # ліва панель з меню
+SURFACE = "#141417"      # картки, таблиці
+SURFACE_2 = "#1c1c20"    # поля вводу, кнопки, наведення
+BORDER = "#1f1f24"       # тонкі рамки
+BORDER_STRONG = "#2c2c33"
+TEXT = "#f2f2f4"         # основний текст (теплий білий)
+TEXT_2 = "#a9a9b2"       # другорядний текст
+MUTED = "#74747e"        # підписи, підказки
+JUNK = "#4e4e57"         # дешеві предмети без статистики
 
 # ---- кольори зі змістом
-GREEN = "#4cb782"        # ріст
-RED = "#e0645c"          # падіння
-AMBER = "#d9a548"        # попередження, «захист обміну»
+GREEN = "#32d17c"        # ріст
+RED = "#ff5a52"          # падіння
+AMBER = "#f0b545"        # попередження, «захист обміну»
 ACCENT = TEXT            # вибрані кнопки — світлі на темному
 
 # ---- лінії маркетів на графіках
@@ -38,78 +39,78 @@ MARKET_COLORS = {
 PORTFOLIO_LINE = TEXT
 
 IS_MAC = sys.platform == "darwin"
-FONT_FAMILY = "Helvetica Neue" if IS_MAC else "Segoe UI"
+FONT_FAMILY = ".AppleSystemUIFont" if IS_MAC else "Segoe UI Variable Text"
 MONO_FAMILY = "Menlo" if IS_MAC else "Consolas"
 # На Mac «пункт» шрифту дрібніший, ніж на Windows (72 проти 96 точок на дюйм) — збільшуємо
 FONT_SCALE = 1.3 if IS_MAC else 1.0
 
 STYLESHEET = f"""
-QWidget {{ font-family: "{FONT_FAMILY}"; font-size: 10pt; color: {TEXT}; }}
+QWidget {{ font-family: "{FONT_FAMILY}", "Segoe UI"; font-size: 10pt; color: {TEXT}; }}
 QMainWindow, QStackedWidget > QWidget {{ background: {BG}; }}
 QToolTip {{ background: {SURFACE_2}; color: {TEXT}; border: 1px solid {BORDER_STRONG}; padding: 5px; }}
 
 /* ---- ліва панель */
-QFrame#Sidebar {{ background: {SIDEBAR}; border-right: 1px solid {BORDER}; }}
+QFrame#Sidebar {{ background: {SIDEBAR}; border-right: 1px solid #16161a; }}
 QLabel#AppName {{ font-size: 12pt; font-weight: 600; }}
 QLabel#AppSub {{ color: {MUTED}; font-size: 8.5pt; }}
 QPushButton#NavButton {{
-    text-align: left; padding: 9px 12px; border: none; border-radius: 6px;
-    background: transparent; color: {TEXT_2}; font-size: 10.5pt;
+    text-align: left; padding: 8px 12px; border: none; border-radius: 8px;
+    background: transparent; color: {MUTED}; font-size: 10.5pt;
 }}
 QPushButton#NavButton:hover {{ background: {SURFACE}; color: {TEXT}; }}
-QPushButton#NavButton:checked {{ background: {SURFACE_2}; color: {TEXT}; font-weight: 600; }}
-QFrame#StatusBox {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 8px; }}
+QPushButton#NavButton:checked {{ background: {SURFACE_2}; color: {TEXT}; font-weight: 500; }}
+QFrame#StatusBox {{ background: transparent; border: 1px solid {BORDER}; border-radius: 12px; }}
 QLabel#StatusText {{ color: {TEXT_2}; font-size: 9pt; }}
 
 /* ---- верхня смуга сторінки */
-QLabel#PageTitle {{ font-size: 18pt; font-weight: 600; }}
+QLabel#PageTitle {{ font-size: 20pt; font-weight: 600; letter-spacing: -0.3px; }}
 QLabel#PageSub {{ color: {MUTED}; }}
 
 /* ---- картки */
-QFrame#Card {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 10px; }}
-QLabel#CardCaption {{ color: {MUTED}; font-size: 8.5pt; letter-spacing: 0.5px; }}
-QLabel#CardValue {{ font-family: "{MONO_FAMILY}"; font-size: 17pt; font-weight: 600; }}
+QFrame#Card {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 14px; }}
+QLabel#CardCaption {{ color: {MUTED}; font-size: 9pt; }}
+QLabel#CardValue {{ font-size: 21pt; font-weight: 600; letter-spacing: -0.3px; }}
 QLabel#CardNote {{ color: {MUTED}; font-size: 9pt; }}
-QLabel#SectionTitle {{ font-size: 11.5pt; font-weight: 600; }}
+QLabel#SectionTitle {{ font-size: 12pt; font-weight: 600; }}
 QLabel#Hint {{ color: {MUTED}; }}
 
 /* ---- таблиці */
 QTableView, QTableWidget {{
-    background: {SURFACE}; alternate-background-color: #1f1f1f;
-    border: 1px solid {BORDER}; border-radius: 8px; gridline-color: transparent;
-    selection-background-color: #2e2e2c; selection-color: {TEXT};
+    background: {SURFACE}; alternate-background-color: {SURFACE};
+    border: 1px solid {BORDER}; border-radius: 14px; gridline-color: transparent;
+    selection-background-color: #222228; selection-color: {TEXT};
 }}
-QTableView::item {{ padding: 2px 6px; border-bottom: 1px solid #202020; }}
+QTableView::item {{ padding: 2px 8px; border-bottom: 1px solid #1a1a1e; }}
 QHeaderView::section {{
-    background: {SURFACE}; color: {MUTED}; padding: 8px 6px; border: none;
-    border-bottom: 1px solid {BORDER}; font-size: 8.5pt; font-weight: 600;
+    background: {SURFACE}; color: {MUTED}; padding: 10px 8px; border: none;
+    border-bottom: 1px solid {BORDER}; font-size: 9pt; font-weight: 400;
 }}
 QTableCornerButton::section {{ background: {SURFACE}; border: none; }}
 
 /* ---- поля вводу і кнопки */
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
-    background: {SURFACE_2}; border: 1px solid {BORDER_STRONG}; border-radius: 6px;
-    padding: 5px 8px; selection-background-color: #4a4a46;
+    background: {SURFACE}; border: 1px solid {BORDER_STRONG}; border-radius: 10px;
+    padding: 6px 10px; selection-background-color: #3a3a44;
 }}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{ border-color: #6a6862; }}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{ border-color: #4a4a55; }}
 QComboBox::drop-down {{ border: none; width: 22px; }}
 QComboBox QAbstractItemView {{
-    background: {SURFACE_2}; border: 1px solid {BORDER_STRONG}; selection-background-color: #34342f;
+    background: {SURFACE_2}; border: 1px solid {BORDER_STRONG}; selection-background-color: #26262d;
     outline: none;
 }}
 QPushButton {{
-    background: {SURFACE_2}; border: 1px solid {BORDER_STRONG}; border-radius: 6px;
+    background: {SURFACE}; border: 1px solid {BORDER_STRONG}; border-radius: 10px;
     padding: 6px 14px; color: {TEXT};
 }}
-QPushButton:hover {{ background: #2b2b2b; border-color: #4a4a4a; }}
-QPushButton:pressed {{ background: #1e1e1e; }}
-QPushButton:disabled {{ color: #66645f; border-color: {BORDER}; }}
-QPushButton#Primary {{ background: {ACCENT}; color: #141414; border: 1px solid {ACCENT}; font-weight: 600; }}
+QPushButton:hover {{ background: #222227; border-color: #3a3a42; }}
+QPushButton:pressed {{ background: #18181c; }}
+QPushButton:disabled {{ color: #55555e; border-color: {BORDER}; }}
+QPushButton#Primary {{ background: {ACCENT}; color: #0b0b0d; border: 1px solid {ACCENT}; font-weight: 600; }}
 QPushButton#Primary:hover {{ background: #ffffff; }}
-QPushButton#Primary:disabled {{ background: #5a5955; border-color: #5a5955; color: #2a2a2a; }}
-QPushButton#Segment {{ border-radius: 6px; padding: 5px 12px; background: transparent; border: 1px solid transparent; color: {TEXT_2}; }}
+QPushButton#Primary:disabled {{ background: #3a3a42; border-color: #3a3a42; color: #2a2a2a; }}
+QPushButton#Segment {{ border-radius: 8px; padding: 5px 12px; background: transparent; border: 1px solid transparent; color: {TEXT_2}; }}
 QPushButton#Segment:hover {{ background: {SURFACE_2}; }}
-QPushButton#Segment:checked {{ background: {SURFACE_2}; border-color: {BORDER_STRONG}; color: {TEXT}; font-weight: 600; }}
+QPushButton#Segment:checked {{ background: {SURFACE_2}; border-color: {BORDER_STRONG}; color: {TEXT}; font-weight: 500; }}
 
 QCheckBox {{ spacing: 8px; }}
 QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{ width: 0; border: none; }}
@@ -122,9 +123,9 @@ QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 4px; color
 
 QScrollArea {{ border: none; background: transparent; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
-QScrollBar::handle:vertical {{ background: #3a3a38; border-radius: 4px; min-height: 30px; }}
+QScrollBar::handle:vertical {{ background: #2a2a31; border-radius: 4px; min-height: 30px; }}
 QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
-QScrollBar::handle:horizontal {{ background: #3a3a38; border-radius: 4px; min-width: 30px; }}
+QScrollBar::handle:horizontal {{ background: #2a2a31; border-radius: 4px; min-width: 30px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
 
@@ -133,7 +134,7 @@ QProgressBar {{ border: none; border-radius: 2px; background: {SURFACE_2}; max-h
 QProgressBar::chunk {{ background: {TEXT_2}; border-radius: 2px; }}
 QMenu {{ background: {SURFACE_2}; border: 1px solid {BORDER_STRONG}; padding: 4px; }}
 QMenu::item {{ padding: 6px 18px; border-radius: 4px; }}
-QMenu::item:selected {{ background: #34342f; }}
+QMenu::item:selected {{ background: #26262d; }}
 QMessageBox {{ background: {SURFACE}; }}
 """
 
@@ -146,7 +147,7 @@ def apply_dark_theme(app):
     palette.setColor(QPalette.Window, QColor(BG))
     palette.setColor(QPalette.WindowText, QColor(TEXT))
     palette.setColor(QPalette.Base, QColor(SURFACE))
-    palette.setColor(QPalette.AlternateBase, QColor("#1f1f1f"))
+    palette.setColor(QPalette.AlternateBase, QColor("#121215"))
     palette.setColor(QPalette.ToolTipBase, QColor(SURFACE_2))
     palette.setColor(QPalette.ToolTipText, QColor(TEXT))
     palette.setColor(QPalette.Text, QColor(TEXT))
@@ -154,11 +155,11 @@ def apply_dark_theme(app):
     palette.setColor(QPalette.ButtonText, QColor(TEXT))
     palette.setColor(QPalette.BrightText, QColor(RED))
     palette.setColor(QPalette.Link, QColor(TEXT))
-    palette.setColor(QPalette.Highlight, QColor("#2e2e2c"))
+    palette.setColor(QPalette.Highlight, QColor("#222228"))
     palette.setColor(QPalette.HighlightedText, QColor(TEXT))
     palette.setColor(QPalette.PlaceholderText, QColor(MUTED))
-    palette.setColor(QPalette.Disabled, QPalette.Text, QColor("#66645f"))
-    palette.setColor(QPalette.Disabled, QPalette.ButtonText, QColor("#66645f"))
+    palette.setColor(QPalette.Disabled, QPalette.Text, QColor("#55555e"))
+    palette.setColor(QPalette.Disabled, QPalette.ButtonText, QColor("#55555e"))
     app.setPalette(palette)
     app.setStyleSheet(scaled_css(STYLESHEET))
     pg.setConfigOptions(antialias=True, background=SURFACE, foreground=TEXT_2)

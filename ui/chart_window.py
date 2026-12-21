@@ -243,7 +243,7 @@ class WearTile(QPushButton):
         self.setStyleSheet(
             f"QPushButton {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 0; text-align: left; }}"
             f"QPushButton:hover {{ background: {SURFACE_2}; }}"
-            f"QPushButton:checked {{ background: #262624; border-bottom: 2px solid {color}; }}")
+            f"QPushButton:checked {{ background: {SURFACE_2}; border-bottom: 2px solid {color}; }}")
 
 
 def money(value):
@@ -504,8 +504,8 @@ class ItemPage(QWidget):
         right_box.setMinimumHeight(560)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(26, 18, 26, 22)
-        layout.setSpacing(14)
+        layout.setContentsMargins(36, 26, 36, 28)
+        layout.setSpacing(20)
         layout.addLayout(hero)
         if wears_row is not None:
             layout.addWidget(wears_row)
@@ -660,8 +660,8 @@ class ItemPage(QWidget):
 
         # ---- блок ціни (як на маркеті)
         price_box = QFrame()
-        price_box.setStyleSheet(f"QFrame#PriceBox {{ background: #201f1d; border: 1px solid {BORDER_STRONG};"
-                                f" border-left: 3px solid {rarity_color or TEXT_2}; border-radius: 8px; }}")
+        price_box.setStyleSheet(f"QFrame#PriceBox {{ background: {SURFACE_2}; border: 1px solid {BORDER};"
+                                f" border-radius: 12px; }}")
         price_box.setObjectName("PriceBox")
         price_layout = QHBoxLayout(price_box)
         price_layout.setContentsMargins(18, 12, 18, 12)
@@ -795,7 +795,7 @@ class ItemPage(QWidget):
         if not self.wear_variants:
             return None
         box = QFrame()
-        box.setStyleSheet(f"QFrame#WearRow {{ border: 1px solid {BORDER}; border-radius: 8px; background: {SURFACE}; }}")
+        box.setStyleSheet(f"QFrame#WearRow {{ border: 1px solid {BORDER}; border-radius: 14px; background: {SURFACE}; }}")
         box.setObjectName("WearRow")
         row = QHBoxLayout(box)
         row.setContentsMargins(0, 0, 0, 0)
@@ -968,7 +968,7 @@ class ItemPage(QWidget):
                 item = QTableWidgetItem(text)
                 item.setTextAlignment(int(Qt.AlignCenter))
                 if key == selected_key:
-                    item.setBackground(QColor("#2e2e2c"))
+                    item.setBackground(QColor("#222228"))
                 self.stats.setItem(row, col, item)
 
     def draw(self):
