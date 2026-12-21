@@ -512,8 +512,9 @@ async function steamImport() {
         toast(`Інвентар оновлено: ${res.total} предметів${res.added ? `, нових ${res.added}` : ""}`); route(); return;
       }
       if (d.error === "private") { toast("Інвентар приватний — відкрийте його в налаштуваннях приватності Steam"); return; }
-      toast(d.error === "rate_limit" ? "Steam просить зачекати хвилину — спробуйте ще раз" : "Steam не відповів — спробуйте пізніше");
-    } catch { toast("Не вдалося зв'язатися із сервером"); }
+      toast(d.error === "rate_limit" ? "Steam зараз обмежує запити — імпортуйте вручну або спробуйте за кілька хвилин" : "Steam не відповів — можна імпортувати вручну");
+      steamImportManual();
+    } catch { toast("Не вдалося зв'язатися із сервером"); steamImportManual(); }
     return;
   }
   steamImportManual();
@@ -521,7 +522,7 @@ async function steamImport() {
 
 function steamImportManual() {
   modal(`<h3>Імпорт інвентаря зі Steam</h3>
-    <p class="muted">Браузер не дозволяє сайту самому звернутися до Steam, тому імпорт у два кроки. Жодних паролів і ключів — лише публічний інвентар.</p>
+    <p class="muted">Запасний спосіб, якщо Steam не віддав інвентар автоматично. Жодних паролів і ключів — лише публічний інвентар.</p>
     <div class="form"><span class="muted">1. Трейд-посилання або SteamID64</span><input class="input" id="s-id" placeholder="https://steamcommunity.com/tradeoffer/new/?partner=…"></div>
     <div class="row"><a class="btn" id="s-open" target="_blank" rel="noopener">Відкрити мій інвентар ↗</a></div>
     <p class="muted mt">2. На сторінці, що відкриється, натисніть <b>Ctrl+A</b>, потім <b>Ctrl+C</b> і вставте сюди (<b>Ctrl+V</b>):</p>

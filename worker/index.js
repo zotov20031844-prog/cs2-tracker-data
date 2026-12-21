@@ -74,7 +74,12 @@ async function inventory(steamid, ctx) {
   let start = null, total = 0;
   for (let page = 0; page < 10; page++) {
     const api = `https://steamcommunity.com/inventory/${steamid}/730/2?l=english&count=2000` + (start ? `&start_assetid=${start}` : "");
-    const r = await fetch(api, { headers: { "user-agent": UA, accept: "application/json" } });
+    let r;
+    for (let attempt = 0; attempt < 3; attempt++) {      // Steam іноді просить зачекати (429) — пробуємо ще
+      r = await fetch(api, { headers: { "user-agent": UA, accept: "application/json" } });
+      if (r.status !== 429) break;
+      await new Promise(ok => setTimeout(ok, 1500 * (attempt + 1)));
+    }
     if (r.status === 403 || r.status === 401) return json({ error: "private" }, 200);
     if (r.status === 429) return json({ error: "rate_limit" }, 200);
     if (!r.ok) return json({ error: "steam", status: r.status }, 200);
