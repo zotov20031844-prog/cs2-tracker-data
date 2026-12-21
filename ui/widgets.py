@@ -324,9 +324,12 @@ class NameDelegate(QStyledItemDelegate):
             bits = []
             if wear:
                 bits.append(db.WEAR_UA.get(wear, wear))
-            if meta.get("rarity_ua"):
+            if meta.get("rarity_ua") and meta.get("rarity") not in ("Base Grade", "Default"):
                 bits.append(meta["rarity_ua"])
-            found = (star + base, prefix.strip(), " · ".join(bits), meta.get("rarity_color"))
+            elif not wear and meta.get("type_ua"):
+                bits.append(meta["type_ua"])
+            plain = meta.get("rarity") in ("Base Grade", "Default")
+            found = (star + base, prefix.strip(), " · ".join(bits), None if plain else meta.get("rarity_color"))
             if len(self.cache) > 20000:
                 self.cache.clear()
             self.cache[text] = found

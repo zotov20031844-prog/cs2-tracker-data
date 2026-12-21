@@ -25,6 +25,12 @@ from api import csgomarket, history_sync, nbu, skinport
 from ui.market_tab import MarketTab
 from ui.movers_tab import MoversTab
 from ui.my_items_tab import MyItemsTab
+from ui.watch_tab import WatchTab
+from ui.cases_tab import CasesTab
+from ui.compare_tab import CompareTab
+from ui.deals_tab import DealsTab
+from ui.tools_tab import ToolsTab
+from ui.hub import hub
 from ui.settings_tab import (DEFAULT_NOTIFY_PCT, KEY_NOTIFY, KEY_NOTIFY_PCT, KEY_TRAY, SettingsTab,
                              setting_on)
 from ui.app_icon import draw_icon, make_app_icon
@@ -55,6 +61,7 @@ class UpdateWorker(QThread):
     progress = Signal(str)
     finished_all = Signal(int, list)   # скільки маркетів оновлено, список помилок
     alerts = Signal(list)              # сповіщення про зміну цін моїх скінів
+    watch_alerts = Signal(list)        # скіни з «Бажаного», що досягли цільової ціни
 
     def __init__(self, manual=False):
         super().__init__()
@@ -99,6 +106,13 @@ class UpdateWorker(QThread):
                     self.alerts.emit(found)
             except Exception as error:
                 errors.append(f"Сповіщення: неочікувана помилка: {error}")
+        if updated:
+            try:
+                found = db.check_watch_alerts()
+                if found:
+                    self.watch_alerts.emit(found)
+            except Exception as error:
+                errors.append(f"Бажане: неочікувана помилка: {error}")
         self.finished_all.emit(updated, errors)
 
 
@@ -106,7 +120,13 @@ class MainWindow(QMainWindow):
     PAGES = [("market", "Ринок", "Усі скіни та їхні ціни"),
              ("movers", "Топ рухів", "Що найбільше подорожчало й подешевшало"),
              ("my", "Мої скіни", "Ваш інвентар, вартість і прибуток"),
+             ("watch", "Бажане", "Скіни, за якими стежите, і цільові ціни"),
+             ("cases", "Кейси й наліпки", "Ціни кейсів, що в них може випасти, наліпки й брелоки"),
+             ("compare", "Порівняння", "2–3 скіни поруч"),
+             ("deals", "Угоди", "Що купили, що продали і скільки заробили"),
+             ("tools", "Калькулятори", "Скільки отримаю після комісії · трейд-ап"),
              ("settings", "Налаштування", "Оновлення, валюта, Steam, сповіщення")]
+    PAGES_VERSION = "2"          # у 1.1 сторінок було 4 — збережений номер сторінки там інший
 
     def __init__(self):
         super().__init__()
@@ -122,11 +142,17 @@ class MainWindow(QMainWindow):
         self.market_tab = MarketTab()
         self.movers_tab = MoversTab()
         self.my_items_tab = MyItemsTab()
+        self.watch_tab = WatchTab()
+        self.cases_tab = CasesTab()
+        self.compare_tab = CompareTab()
+        self.deals_tab = DealsTab()
+        self.tools_tab = ToolsTab()
         self.settings_tab = SettingsTab()
         self.settings_tab.changed.connect(self.reload_tabs)
         self.settings_tab.test_notification.connect(self.show_test_notification)
         self.stack = QStackedWidget()
-        for page in (self.market_tab, self.movers_tab, self.my_items_tab, self.settings_tab):
+        for page in (self.market_tab, self.movers_tab, self.my_items_tab, self.watch_tab, self.cases_tab,
+                     self.compare_tab, self.deals_tab, self.tools_tab, self.settings_tab):
             self.stack.addWidget(page)
 
         # ---- ліва панель з меню
@@ -232,7 +258,11 @@ class MainWindow(QMainWindow):
         root_layout.addWidget(content, 1)
         self.setCentralWidget(root)
 
-        start_page = int(db.get_setting(PAGE_KEY, "2") or 2)
+        saved = db.get_setting(PAGE_KEY, "2") or "2"
+        start_page = int(saved.split(":")[1]) if saved.startswith(self.PAGES_VERSION + ":") else (
+            8 if saved == "3" else int(saved) if saved.isdigit() and int(saved) < 3 else 2)
+        hub.open_page.connect(lambda key: self.show_page(
+            next(i for i, p in enumerate(self.PAGES) if p[0] == key)))
         self.show_page(start_page if 0 <= start_page < len(self.PAGES) else 2)
 
         # Кожні 15 секунд оновлюємо підпис і перевіряємо, чи не час автооновлення
@@ -275,7 +305,7 @@ class MainWindow(QMainWindow):
         _, title, sub = self.PAGES[index]
         self.page_title.setText(title)
         self.page_sub.setText(sub)
-        db.set_setting(PAGE_KEY, str(index))
+        db.set_setting(PAGE_KEY, f"{self.PAGES_VERSION}:{index}")
 
     # ------------------------------------------------------------ маркет
 
@@ -289,6 +319,11 @@ class MainWindow(QMainWindow):
         self.movers_tab.reload()
         self.my_items_tab.reload()
         self.my_items_tab.update_login_button()
+        self.watch_tab.reload()
+        self.cases_tab.reload()
+        self.compare_tab.reload()
+        self.deals_tab.reload()
+        self.tools_tab.reload()
         self.settings_tab.reload()
 
     # ------------------------------------------------------------ рядок стану
@@ -351,6 +386,7 @@ class MainWindow(QMainWindow):
 
         self.worker = UpdateWorker(manual=manual)
         self.worker.alerts.connect(self.show_alerts)
+        self.worker.watch_alerts.connect(self.show_watch_alerts)
         self.worker.progress.connect(lambda text: self.set_status(text.strip()))
         self.worker.finished_all.connect(self.on_update_done)
         self.worker.start()
@@ -385,6 +421,16 @@ class MainWindow(QMainWindow):
             lines.append(f"…і ще {len(alerts) - 5}")
         market = db.MARKETS[db.current_market()]
         self.notify(f"Ціни ваших скінів змінились ({market})", "\n".join(lines))
+
+    def show_watch_alerts(self, rows):
+        lines = []
+        for r in rows[:5]:
+            sign = "≤" if r["direction"] == "below" else "≥"
+            lines.append(f"★ {r['market_hash_name']}: {currency.money(r['price'])} ({sign} {currency.money(r['target'])})")
+        if len(rows) > 5:
+            lines.append(f"…і ще {len(rows) - 5}")
+        self.notify("Бажане: ціль досягнута", "\n".join(lines))
+        self.watch_tab.reload()
 
     def show_test_notification(self):
         threshold = float(db.get_setting(KEY_NOTIFY_PCT, DEFAULT_NOTIFY_PCT))

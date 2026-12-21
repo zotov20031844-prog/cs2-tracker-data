@@ -25,7 +25,7 @@ from urllib.parse import quote
 
 import pyqtgraph as pg
 from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QFrame,
                                QGridLayout, QHBoxLayout, QHeaderView, QLabel, QPushButton,
                                QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem,
@@ -37,6 +37,8 @@ from api import ext_history
 from ui.app_icon import make_app_icon
 from ui.theme import (AMBER, BG, BORDER, BORDER_STRONG, FONT_FAMILY, GREEN, MARKET_COLORS, MUTED,
                       RED, SURFACE, SURFACE_2, TEXT, TEXT_2, fill_brush, style_plot)
+from core import calc
+from ui.hub import hub
 from ui.widgets import IconCache
 
 DAY = 24 * 3600
@@ -158,6 +160,52 @@ class FloatBar(QWidget):
         p.setPen(QColor(TEXT_2))
         p.drawText(QRectF(0, 18, w, 16), Qt.AlignHCenter | Qt.AlignVCenter,
                    f"цей скін: {self.min_float:.2f} – {self.max_float:.2f}")
+        p.end()
+
+
+class RangeBar(QWidget):
+    """Діапазон ціни за 90 днів: мінімум ─── середня за 30 днів ─── максимум, і де ціна зараз."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.low = self.high = self.price = self.avg = None
+        self.setFixedHeight(46)
+
+    def set_values(self, low, high, price, avg):
+        self.low, self.high, self.price, self.avg = low, high, price, avg
+        self.update()
+
+    def paintEvent(self, _event):
+        if self.low is None or self.high is None or self.high <= self.low or not self.price:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w = self.width() - 16
+        x0 = 8
+        y = 14
+
+        def pos(value):
+            return x0 + w * min(max((value - self.low) / (self.high - self.low), 0), 1)
+
+        gradient = QLinearGradient(x0, 0, x0 + w, 0)
+        gradient.setColorAt(0, QColor(GREEN))
+        gradient.setColorAt(0.5, QColor("#8a877f"))
+        gradient.setColorAt(1, QColor(RED))
+        p.setPen(Qt.NoPen)
+        p.setBrush(gradient)
+        p.drawRoundedRect(QRectF(x0, y, w, 6), 3, 3)
+        if self.avg:
+            p.setPen(QPen(QColor(TEXT_2), 1, Qt.DashLine))
+            p.drawLine(QPointF(pos(self.avg), y - 5), QPointF(pos(self.avg), y + 11))
+        p.setPen(QPen(QColor(BG), 2))
+        p.setBrush(QColor(TEXT))
+        p.drawEllipse(QPointF(pos(self.price), y + 3), 7, 7)
+        p.setPen(QColor(MUTED))
+        p.drawText(QRectF(0, y + 12, w + 16, 18), Qt.AlignLeft | Qt.AlignVCenter, f"мін. 90 дн. {money(self.low)}")
+        p.drawText(QRectF(0, y + 12, w + 16, 18), Qt.AlignRight | Qt.AlignVCenter, f"макс. {money(self.high)}")
+        if self.avg:
+            p.drawText(QRectF(0, y + 12, w + 16, 18), Qt.AlignHCenter | Qt.AlignVCenter,
+                       f"┆ середня 30 дн. {money(self.avg)}")
         p.end()
 
 
@@ -461,6 +509,7 @@ class ItemPage(QWidget):
         layout.addLayout(hero)
         if wears_row is not None:
             layout.addWidget(wears_row)
+        layout.addLayout(self.build_insights())
         layout.addLayout(body, 1)
 
         self.fill_markets()
@@ -491,6 +540,22 @@ class ItemPage(QWidget):
         head = QHBoxLayout()
         head.setSpacing(10)
         head.addWidget(title, 1)
+        self.watch_button = QPushButton()
+        self.watch_button.setCursor(Qt.PointingHandCursor)
+        self.watch_button.clicked.connect(self.toggle_watch)
+        self.update_watch_button()
+        compare_button = QPushButton("⇄ Порівняти")
+        compare_button.setCursor(Qt.PointingHandCursor)
+        compare_button.setToolTip("Додати на сторінку «Порівняння» (до 3 скінів)")
+        compare_button.clicked.connect(lambda: (db.compare_add(name), hub.compare_changed.emit(),
+                                                compare_button.setText("⇄ Додано до порівняння ✓")))
+        deal_button = QPushButton("+ Угода")
+        deal_button.setCursor(Qt.PointingHandCursor)
+        deal_button.setToolTip("Записати купівлю або продаж цього скіна")
+        deal_button.clicked.connect(self.add_deal)
+        head.addWidget(self.watch_button, 0, Qt.AlignVCenter)
+        head.addWidget(compare_button, 0, Qt.AlignVCenter)
+        head.addWidget(deal_button, 0, Qt.AlignVCenter)
         head.addWidget(copy_button, 0, Qt.AlignVCenter)
         for label, url in self.market_links():
             button = QPushButton(label + " ↗")
@@ -531,8 +596,14 @@ class ItemPage(QWidget):
         if variants:
             row = QHBoxLayout()
             row.setSpacing(6)
+            own_price = next((v["price"] for v in variants if v["current"]), None)
             for v in variants:
-                button = QPushButton(v["label"])
+                text = v["label"]
+                if v["price"]:
+                    text += f"  {money(v['price'])}"
+                    if not v["current"] and own_price:
+                        text += f" ({(v['price'] - own_price) * 100 / own_price:+.0f}%)"
+                button = QPushButton(text)
                 button.setObjectName("Segment")
                 button.setCheckable(True)
                 button.setChecked(v["current"])
@@ -617,6 +688,108 @@ class ItemPage(QWidget):
         outer.addLayout(head)
         outer.addLayout(top)
         return outer
+
+    def update_watch_button(self):
+        current = db.watch_get(self.name)
+        if current:
+            target = f" · ціль {money(current['target'])}" if current.get("target") else ""
+            self.watch_button.setText(f"★ У бажаному{target}")
+        else:
+            self.watch_button.setText("☆ У бажане")
+
+    def toggle_watch(self):
+        from ui.common import TargetDialog
+        current = db.watch_get(self.name)
+        dialog = TargetDialog(self.name, db.best_price(self.name), current, self)
+        if dialog.exec():
+            target, direction = dialog.values()
+            db.watch_add(self.name, target, direction)
+            hub.watch_changed.emit()
+            self.update_watch_button()
+
+    def add_deal(self):
+        from ui.common import DealDialog
+        kind = "sell" if self.owned_count() else "buy"
+        dialog = DealDialog(self.name, db.best_price(self.name), kind, self)
+        if dialog.exec():
+            v = dialog.values()
+            if v["name"] and v["price"]:
+                db.add_deal(v["name"], v["kind"], v["price"], v["quantity"], v["ts"], v["market"])
+                hub.deals_changed.emit()
+
+    def build_insights(self):
+        """«Чи вигідно зараз?» і «Скільки отримаю на руки» — дві картки в ряд."""
+        row = QHBoxLayout()
+        row.setSpacing(14)
+
+        verdict_card = QFrame()
+        verdict_card.setObjectName("Card")
+        v_layout = QVBoxLayout(verdict_card)
+        v_layout.setContentsMargins(18, 14, 18, 14)
+        v_layout.setSpacing(8)
+        caption = QLabel("Чи вигідно зараз?")
+        caption.setObjectName("SectionTitle")
+        self.verdict_label = QLabel()
+        self.verdict_label.setTextFormat(Qt.RichText)
+        self.verdict_text = QLabel()
+        self.verdict_text.setObjectName("CardNote")
+        self.verdict_text.setWordWrap(True)
+        self.range_bar = RangeBar()
+        v_layout.addWidget(caption)
+        v_layout.addWidget(self.verdict_label)
+        v_layout.addWidget(self.verdict_text)
+        v_layout.addWidget(self.range_bar)
+        v_layout.addStretch(1)
+
+        sell_card = QFrame()
+        sell_card.setObjectName("Card")
+        s_layout = QVBoxLayout(sell_card)
+        s_layout.setContentsMargins(18, 14, 18, 14)
+        s_layout.setSpacing(6)
+        caption2 = QLabel("Скільки отримаю на руки")
+        caption2.setObjectName("SectionTitle")
+        s_layout.addWidget(caption2)
+        options = calc.sell_options(db.get_item_prices(self.name), db.get_fees(), db.MARKETS)[:4]
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(18)
+        grid.setVerticalSpacing(4)
+        for col, text in enumerate(("Маркет", "Виставити → на руки", "Одразу → на руки")):
+            head = QLabel(text)
+            head.setObjectName("Hint")
+            grid.addWidget(head, 0, col, Qt.AlignLeft if col == 0 else Qt.AlignRight)
+        for i, o in enumerate(options, start=1):
+            name = QLabel(f"{o['title']} <span style='color:{MUTED}'>−{o['fee'] * 100:g}%</span>")
+            name.setTextFormat(Qt.RichText)
+            listed = QLabel(f"{money(o['list_price'])} → <b style='color:{GREEN if i == 1 else TEXT}'>"
+                            f"{money(o['list_net'])}</b>" if o["list_price"] else "—")
+            listed.setTextFormat(Qt.RichText)
+            instant = QLabel(f"{money(o['instant'])} → <b>{money(o['instant_net'])}</b>" if o["instant"] else "—")
+            instant.setTextFormat(Qt.RichText)
+            grid.addWidget(name, i, 0)
+            grid.addWidget(listed, i, 1, Qt.AlignRight)
+            grid.addWidget(instant, i, 2, Qt.AlignRight)
+        if not options:
+            grid.addWidget(QLabel("Цін для розрахунку ще немає."), 1, 0, 1, 3)
+        s_layout.addLayout(grid)
+        note = QLabel("Комісії приблизні, змінюються на сторінці «Калькулятори».")
+        note.setObjectName("Hint")
+        s_layout.addStretch(1)
+        s_layout.addWidget(note)
+
+        row.addWidget(verdict_card, 1)
+        row.addWidget(sell_card, 1)
+        self.fill_verdict()
+        return row
+
+    def fill_verdict(self):
+        verdict = db.item_verdict(self.name)
+        tones = {"good": GREEN, "fair": TEXT_2, "bad": RED, None: MUTED}
+        color = tones[verdict["tone"]]
+        self.verdict_label.setText(f"<span style='font-size:15pt; font-weight:700; color:{color}'>"
+                                   f"{verdict['label']}</span>")
+        self.verdict_text.setText(f"{verdict['text']} Дані: {verdict['source']}.")
+        self.range_bar.set_values(verdict.get("low_90"), verdict.get("high_90"), verdict.get("price"),
+                                  verdict.get("avg_30"))
 
     def build_wears(self):
         if not self.wear_variants:
@@ -772,6 +945,8 @@ class ItemPage(QWidget):
     def on_ext_loaded(self, source, points):
         self.history[source] = [(p[0], p[1]) for p in points]
         self.fill_changes()
+        if source == "csfloat":
+            self.fill_verdict()
         self.draw()
 
     def on_ext_failed(self, text):

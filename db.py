@@ -202,6 +202,27 @@ CREATE TABLE IF NOT EXISTS item_assets (
     acquired_source  TEXT                -- seen / steam_lock / history / manual / unknown / seen_late
 );
 
+-- Бажане: скіни, за якими стежимо, з цільовою ціною.
+CREATE TABLE IF NOT EXISTS watchlist (
+    market_hash_name TEXT PRIMARY KEY,
+    target           REAL,
+    direction        TEXT NOT NULL DEFAULT 'below',   -- below: сповістити, коли стане дешевше
+    added_at         INTEGER NOT NULL,
+    notified_at      INTEGER
+);
+
+-- Історія угод: що купив і що продав.
+CREATE TABLE IF NOT EXISTS deals (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    market_hash_name TEXT    NOT NULL,
+    kind             TEXT    NOT NULL CHECK (kind IN ('buy', 'sell')),
+    price            REAL    NOT NULL,      -- за 1 шт., у доларах
+    quantity         INTEGER NOT NULL DEFAULT 1,
+    ts               INTEGER NOT NULL,
+    market           TEXT,
+    note             TEXT
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -1020,6 +1041,7 @@ def load_meta(force=False):
         if _META is not None and not force:
             return _META
         meta = {"items": {}, "rarities": [], "types": [], "weapons": [], "collections": []}
+        meta["crates"] = {}
         try:
             import gzip
             import json
@@ -1030,6 +1052,7 @@ def load_meta(force=False):
                     meta["items"] = payload.get("meta") or {}
                 else:
                     meta[key] = payload.get(key) or []
+            meta["crates"] = payload.get("crates") or {}
         except (OSError, ValueError):
             pass
         _META = meta
@@ -1162,7 +1185,8 @@ def get_wear_variants(name):
     for k, label in kinds.items():
         full = kind_names[k]
         if full == name or full in known or full in prices:
-            variants.append({"label": label, "name": full, "current": full == name})
+            variants.append({"label": label, "name": full, "current": full == name,
+                             "price": prices.get(full, (None, 0))[0]})
     if len(variants) < 2:
         variants = []
     return wears, variants
@@ -1595,3 +1619,274 @@ def reset_price_alerts():
     with closing(connect()) as conn:
         with conn:
             conn.execute("DROP TABLE IF EXISTS alert_base")
+
+
+# ---------------------------------------------------------------- ціни всіх предметів одразу
+
+def all_best_prices():
+    """Назва -> (найнижча ціна купівлі серед усіх маркетів, пропозицій разом) — для всього ринку."""
+    per = {}
+    with closing(connect()) as conn:
+        for r in conn.execute("SELECT source, market_hash_name, price, offers FROM market_prices WHERE price > 0"):
+            per.setdefault(r[1], {})[r[0]] = (r[2], r[3] or 0)
+        for r in conn.execute("SELECT market_hash_name, min_price, quantity FROM market_stats WHERE min_price > 0"):
+            per.setdefault(r[0], {})["skinport"] = (r[1], r[2] or 0)
+        for r in conn.execute("SELECT market_hash_name, price, offers FROM csgo_stats WHERE price > 0"):
+            per.setdefault(r[0], {})["csgomarket"] = (r[1], r[2] or 0)
+    return {n: (min(p for p, _ in m.values()), sum(o for _, o in m.values())) for n, m in per.items()}
+
+
+def best_price(name):
+    with closing(connect()) as conn:
+        return _best_prices(conn, [name]).get(name, (None, 0))[0]
+
+
+# ---------------------------------------------------------------- комісії (налаштування)
+
+FEES_KEY = "seller_fees"
+
+
+def get_fees():
+    from core.calc import DEFAULT_FEES
+    import json
+    fees = dict(DEFAULT_FEES)
+    try:
+        fees.update(json.loads(get_setting(FEES_KEY) or "{}"))
+    except ValueError:
+        pass
+    return fees
+
+
+def set_fees(fees):
+    import json
+    set_setting(FEES_KEY, json.dumps(fees))
+
+
+# ---------------------------------------------------------------- бажане
+
+def watch_add(name, target=None, direction="below"):
+    with closing(connect()) as conn:
+        with conn:
+            _ensure_item(conn, name)
+            conn.execute("INSERT INTO watchlist(market_hash_name, target, direction, added_at) VALUES(?, ?, ?, ?) "
+                         "ON CONFLICT(market_hash_name) DO UPDATE SET target = excluded.target, "
+                         "direction = excluded.direction, notified_at = NULL",
+                         (name, target, direction, int(time.time())))
+
+
+def watch_remove(name):
+    with closing(connect()) as conn:
+        with conn:
+            conn.execute("DELETE FROM watchlist WHERE market_hash_name = ?", (name,))
+
+
+def watch_get(name):
+    with closing(connect()) as conn:
+        row = conn.execute("SELECT * FROM watchlist WHERE market_hash_name = ?", (name,)).fetchone()
+    return dict(row) if row else None
+
+
+def get_watch_rows():
+    """Бажане з поточною ціною, ціною при додаванні і зміною."""
+    from core.calc import watch_status
+    with closing(connect()) as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT w.*, i.icon_url FROM watchlist w LEFT JOIN items i USING(market_hash_name) "
+            "ORDER BY w.added_at DESC")]
+        prices = _best_prices(conn, [r["market_hash_name"] for r in rows])
+        for r in rows:
+            r["price"], r["offers"] = prices.get(r["market_hash_name"], (None, 0))
+            then = price_at(conn, r["market_hash_name"], r["added_at"], current_market())[0]
+            r["price_then"] = then
+            r["change"] = percent_change(r["price"], then)
+            r["reached"], r["distance"] = watch_status(r["price"], r["target"], r["direction"])
+    return rows
+
+
+def check_watch_alerts():
+    """Скіни з бажаного, які щойно досягли цілі (сповіщаємо один раз, поки ціна знову не відійде)."""
+    found = []
+    now = int(time.time())
+    for r in get_watch_rows():
+        if not r["target"]:
+            continue
+        with closing(connect()) as conn:
+            with conn:
+                if r["reached"] and not r["notified_at"]:
+                    conn.execute("UPDATE watchlist SET notified_at = ? WHERE market_hash_name = ?",
+                                 (now, r["market_hash_name"]))
+                    found.append(r)
+                elif not r["reached"] and r["notified_at"]:
+                    conn.execute("UPDATE watchlist SET notified_at = NULL WHERE market_hash_name = ?",
+                                 (r["market_hash_name"],))
+    return found
+
+
+# ---------------------------------------------------------------- порівняння
+
+COMPARE_KEY = "compare_items"
+COMPARE_MAX = 3
+
+
+def get_compare():
+    import json
+    try:
+        return [n for n in json.loads(get_setting(COMPARE_KEY) or "[]") if isinstance(n, str)][:COMPARE_MAX]
+    except ValueError:
+        return []
+
+
+def set_compare(names):
+    import json
+    set_setting(COMPARE_KEY, json.dumps(list(dict.fromkeys(names))[:COMPARE_MAX]))
+
+
+def compare_add(name):
+    names = [n for n in get_compare() if n != name]
+    names.append(name)
+    set_compare(names[-COMPARE_MAX:])
+
+
+# ---------------------------------------------------------------- угоди
+
+def add_deal(name, kind, price, quantity=1, ts=None, market=None, note=None):
+    with closing(connect()) as conn:
+        with conn:
+            _ensure_item(conn, name)
+            conn.execute("INSERT INTO deals(market_hash_name, kind, price, quantity, ts, market, note) "
+                         "VALUES(?, ?, ?, ?, ?, ?, ?)",
+                         (name, kind, float(price), int(quantity), int(ts or time.time()), market, note))
+
+
+def delete_deal(deal_id):
+    with closing(connect()) as conn:
+        with conn:
+            conn.execute("DELETE FROM deals WHERE id = ?", (deal_id,))
+
+
+def get_deals():
+    with closing(connect()) as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT d.*, d.market_hash_name AS name, i.icon_url FROM deals d "
+            "LEFT JOIN items i USING(market_hash_name) ORDER BY d.ts DESC, d.id DESC")]
+
+
+# ---------------------------------------------------------------- каталог (трейд-ап, кейси)
+
+def skin_catalog():
+    """База скінів без якості: base -> {collection, rarity, min_float, max_float}, з опису ByMykel."""
+    meta = load_meta()
+    cached = meta.get("_catalog")
+    if cached is not None:
+        return cached
+    catalog = {}
+    for name, row in meta["items"].items():
+        if name.startswith(("StatTrak™ ", "Souvenir ")):
+            continue
+        base = _WEAR_RE.sub("", name)
+        if base in catalog or not row:
+            continue
+        rarity = _table("rarities", row[0])
+        catalog[base] = {"base": base, "rarity": rarity.split("|")[0] if rarity else None,
+                         "rarity_color": rarity.split("|")[1] if rarity and "|" in rarity else None,
+                         "collection": _table("collections", row[5]),
+                         "min_float": row[3], "max_float": row[4], "type": _table("types", row[1])}
+    meta["_catalog"] = catalog
+    return catalog
+
+
+def tradeup_pool():
+    """(колекція, рідкість) -> [скіни] для розрахунку результатів трейд-апу."""
+    pool = {}
+    for skin in skin_catalog().values():
+        if skin["collection"] and skin["rarity"] and skin["min_float"] is not None:
+            pool.setdefault((skin["collection"], skin["rarity"]), []).append(skin)
+    return pool
+
+
+def get_cases():
+    """Кейси й капсули: назва, ціна, фото і вміст (з цінами найдешевшої якості)."""
+    meta = load_meta()
+    crates = meta.get("crates") or {}
+    prices = all_best_prices()
+    icons = get_icon_urls()
+    min_by_base = {}
+    for name, (price, _offers) in prices.items():
+        if name.startswith(("StatTrak™ ", "Souvenir ")):
+            continue
+        base = _WEAR_RE.sub("", name)
+        if base not in min_by_base or price < min_by_base[base][0]:
+            min_by_base[base] = (price, name)
+    result = []
+    for case, (normal, rare) in crates.items():
+        price, offers = prices.get(case, (None, 0))
+        contents = []
+        for title, rarity_index in normal:
+            rarity = _table("rarities", rarity_index)
+            found = min_by_base.get(title)
+            contents.append({"name": title, "rarity": rarity.split("|")[0] if rarity else None,
+                             "color": rarity.split("|")[1] if rarity and "|" in rarity else None,
+                             "price": found[0] if found else None,
+                             "icon_url": icons.get(found[1]) if found else None})
+        result.append({"name": case, "price": price, "offers": offers, "icon_url": icons.get(case),
+                       "contents": contents, "rare": [r[0] for r in rare]})
+    return result
+
+
+def get_stickers(limit=3000):
+    """Наліпки, капсули з наліпками і брелоки з цінами (найпопулярніші зверху)."""
+    prices = all_best_prices()
+    icons = get_icon_urls()
+    rows = []
+    for name, (price, offers) in prices.items():
+        if name.startswith(("Sticker |", "Charm |", "Patch |")) or name.endswith("Capsule"):
+            rows.append({"market_hash_name": name, "price": price, "offers": offers,
+                         "icon_url": icons.get(name), "rarity": rarity_color(name)})
+    rows.sort(key=lambda r: -r["offers"])
+    return rows[:limit]
+
+
+# ---------------------------------------------------------------- історія + «чи вигідно»
+
+def get_best_history(name, market=None, days=90):
+    """Найкраща доступна історія ціни: (точки [(ts, ціна)], звідки).
+
+    Свої знімки вибраного маркету, якщо вони покривають більшу частину періоду, інакше — середні
+    ціни продажів CSFloat по днях (якщо вже завантажені), інакше — що є.
+    """
+    market = market or current_market()
+    since = time.time() - days * DAY
+    own_market = market if market in LIVE_MARKETS else "skinport"
+    own = [(p[0], p[1]) for p in get_price_history(name, own_market, since) if p[1]]
+    ext = [(p[0], p[1]) for p in get_ext_history_any("csfloat", name) if p[0] >= since and p[1]]
+    span = (own[-1][0] - own[0][0]) if len(own) >= 2 else 0
+    if span >= days * DAY * 0.7 or (len(own) >= 2 and not ext):
+        return own, MARKETS.get(own_market, own_market)
+    if len(ext) >= 2:
+        return ext, "CSFloat (продажі)"
+    return own, MARKETS.get(own_market, own_market)
+
+
+def item_verdict(name, price=None, market=None):
+    """«Чи вигідно зараз?» для одного скіна (дивіться core.calc.deal_verdict)."""
+    from core import calc
+    price = price if price is not None else best_price(name)
+    points, source = get_best_history(name, market, 90)
+    now = time.time()
+    avg_30 = calc.average(points, now - 30 * DAY)
+    avg_90 = calc.average(points, now - 90 * DAY)
+    low, high = calc.low_high(points, now - 90 * DAY)
+    if avg_30 is None or avg_90 is None:            # запасний варіант — статистика продажів Skinport
+        with closing(connect()) as conn:
+            row = conn.execute("SELECT median_30d, median_90d, min_90d, max_90d FROM market_stats "
+                               "WHERE market_hash_name = ?", (name,)).fetchone()
+        if row:
+            avg_30 = avg_30 if avg_30 is not None else row["median_30d"]
+            avg_90 = avg_90 if avg_90 is not None else row["median_90d"]
+            if low is None:
+                low, high = row["min_90d"], row["max_90d"]
+            source = source + " + продажі Skinport"
+    verdict = calc.deal_verdict(price, avg_30, avg_90, low, high)
+    verdict.update({"price": price, "avg_30": avg_30, "avg_90": avg_90, "low_90": low, "high_90": high,
+                    "source": source})
+    return verdict
