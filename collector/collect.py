@@ -46,6 +46,9 @@ def get_json(url, headers, retries=3):
     raise RuntimeError(f"Не вдалося отримати {url}")
 
 
+SKINPORT_STATS = {}   # назва → [медіана 7д, продажі 7д, медіана 30д, продажі 30д, медіана 90д, продажі 90д] (для сайту)
+
+
 def collect_skinport():
     headers = {"Accept-Encoding": "br", "User-Agent": UA}
     params = "?app_id=730&currency=USD"
@@ -62,6 +65,11 @@ def collect_skinport():
             price = num(it.get("suggested_price"))
         h = hist.get(name) or {}
         d = h.get("last_24_hours") or {}
+        stats = []
+        for period in ("last_7_days", "last_30_days", "last_90_days"):
+            p = h.get(period) or {}
+            stats += [num(p.get("median")), int(p.get("volume") or 0)]
+        SKINPORT_STATS[name] = stats
         result[name] = [price, num(d.get("median")), int(d.get("volume") or 0),
                         num(d.get("min")), num(d.get("max")), int(it.get("quantity") or 0)]
     return ["price", "median_24h", "volume_24h", "min_24h", "max_24h", "offers"], result
@@ -322,6 +330,13 @@ def main():
             index[kind][market] = [f[:-len(".json.gz")] for f in files if f.endswith(".json.gz")]
     with open(os.path.join(out, "index.json"), "w", encoding="utf-8") as f:
         json.dump(index, f, separators=(",", ":"))
+
+    # Легкі файли для сайту (web/): помилка тут не зупиняє збір цін
+    try:
+        import web
+        web.build(out, ts, SKINPORT_STATS)
+    except Exception as error:
+        print(f"[ПОМИЛКА] файли для сайту: {error}")
 
     if ok == 0:
         sys.exit("Жоден маркет не вдалося зібрати")

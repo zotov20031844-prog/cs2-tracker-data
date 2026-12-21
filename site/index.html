@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CS2 Tracker — ціни на скіни CS2 з 11 маркетів</title>
+<meta name="description" content="Безкоштовний трекер цін на скіни CS2: 11 маркетів, найдешевше купити й найдорожче продати, графіки, топ рухів, кейси, калькулятори трейд-апу та продажу.">
+<meta name="theme-color" content="#0c0d14">
+<meta property="og:title" content="CS2 Tracker">
+<meta property="og:description" content="Ціни на скіни CS2 з 11 маркетів, графіки, топ рухів і калькулятори.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="bg-mesh" aria-hidden="true"></div>
+<canvas id="snow" aria-hidden="true"></canvas>
+
+<aside class="sidebar">
+  <a class="brand" href="#/">
+    <img src="icon.svg" alt="" width="34" height="34">
+    <span><b>CS2 Tracker</b><small>11 маркетів · щогодини</small></span>
+  </a>
+  <nav id="nav">
+    <a href="#/market" data-page="market"><i>◎</i>Ринок</a>
+    <a href="#/movers" data-page="movers"><i>↗</i>Топ рухів</a>
+    <a href="#/my" data-page="my"><i>▣</i>Мої скіни</a>
+    <a href="#/watch" data-page="watch"><i>☆</i>Бажане</a>
+    <a href="#/cases" data-page="cases"><i>⬡</i>Кейси й наліпки</a>
+    <a href="#/compare" data-page="compare"><i>⇄</i>Порівняння</a>
+    <a href="#/tools" data-page="tools"><i>∑</i>Калькулятори</a>
+    <a href="#/deals" data-page="deals"><i>₴</i>Угоди</a>
+  </nav>
+  <div class="side-foot">
+    <div class="seg small" id="currency-seg">
+      <button data-cur="USD" class="on">$ USD</button><button data-cur="UAH">₴ UAH</button>
+    </div>
+    <div class="seg small" id="snow-seg" title="Сніг">
+      <button data-snow="off">Без снігу</button><button data-snow="light">❄</button><button data-snow="heavy">❄❄</button>
+    </div>
+    <div class="status" id="status">Завантаження цін…</div>
+  </div>
+</aside>
+
+<main id="app">
+  <div class="loader" id="loader">
+    <div class="spinner"></div>
+    <div id="loader-text">Завантажую ціни з 11 маркетів…</div>
+  </div>
+</main>
+
+<div class="toast" id="toast"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
