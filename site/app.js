@@ -12,7 +12,8 @@ import {
 
 const app = $("#app");
 const MAX_COMPARE = 3;
-const SERIES_COLORS = { ref: "#7c83ff", skinport: "#6ea8ff", csgomarket: "#f5b94a", csfloat: "#3ddc97" };
+const accent = () => getComputedStyle(document.body).getPropertyValue("--accent").trim() || "#ff7a1a";
+const SERIES_COLORS = { ref: "#ff7a1a", skinport: "#6ea8ff", csgomarket: "#c084fc", csfloat: "#3ddc97" };
 const SERIES_TITLES = { ref: "Ринкова ціна", skinport: "Skinport", csgomarket: "Market.CSGO", csfloat: "CSFloat" };
 
 // ================================================================== запуск (init() викликається в кінці файлу)
@@ -29,7 +30,7 @@ async function init() {
   }
   loadRate();
   const d = new Date(S.ts * 1000);
-  $("#status").innerHTML = `Ціни оновлено<br><b>${d.toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</b><br>${S.rows.length.toLocaleString("uk-UA")} предметів`;
+  $("#status").innerHTML = `<span class="live"></span><div>Ціни оновлено<br><b>${d.toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</b><br>${S.rows.length.toLocaleString("uk-UA")} предметів</div>`;
   addEventListener("hashchange", route);
   route();
   checkWatch();
@@ -62,16 +63,42 @@ const SERVER = new URLSearchParams(location.search).has("server") ||
   !(location.hostname.endsWith("github.io") || ["localhost", "127.0.0.1", ""].includes(location.hostname));
 const loginHref = () => (SERVER ? "/auth/steam" : steamLoginUrl());
 export const steamButton = (text = "Увійти через Steam") => `<a class="btn steam" href="${loginHref()}">${STEAM_SVG}<span>${text}</span></a>`;
-function renderSteamBox() {
+async function steamProfile(id) {
+  const cachedP = store.get("steam_profile", null);
+  if (cachedP && cachedP.steamid === id && Date.now() / 1000 - (cachedP.t || 0) < 6 * 3600) return cachedP;
+  if (!SERVER) return { steamid: id, name: "Steam " + id.slice(-5) };
+  try {
+    const p = await (await fetch(`/api/profile/${id}`)).json();
+    if (p && p.name) { const v = { ...p, t: Date.now() / 1000 }; store.set("steam_profile", v); return v; }
+  } catch { /* лишаємо без ніка */ }
+  return cachedP && cachedP.steamid === id ? cachedP : { steamid: id, name: "Гравець Steam" };
+}
+
+async function renderSteamBox() {
+  const box = $("#userchip");
   const id = store.get("steam_login", null);
-  $("#steam-box").innerHTML = id
-    ? `<div class="steam-user">${STEAM_SVG}<span class="grow">Steam: <a href="https://steamcommunity.com/profiles/${id}" target="_blank" rel="noopener" style="color:var(--text)">${id}</a></span><a id="steam-out" title="Вийти">Вийти</a></div>`
-    : steamButton();
-  $("#steam-out")?.addEventListener("click", () => { store.set("steam_login", null); renderSteamBox(); route(); });
+  if (!id) { box.innerHTML = steamButton(); return; }
+  const draw = p => {
+    box.innerHTML = `<div class="user-chip" id="uchip">${p.avatarSmall || p.avatar ? `<img src="${esc(p.avatarSmall || p.avatar)}" alt="">` : `<span class="ava"></span>`}
+      <span class="nick">${esc(p.name)}</span><span class="chev">▾</span>
+      <div class="user-menu"><div class="who">Ви ввійшли через Steam</div>
+        <a href="#/my">${STEAM_SVG.replace("<svg", '<svg width="16" height="16"')} Мої скіни</a>
+        <a id="um-sync">⟳ Оновити інвентар</a>
+        <a href="https://steamcommunity.com/profiles/${id}" target="_blank" rel="noopener">↗ Профіль у Steam</a>
+        <a class="out" id="um-out">⎋ Вийти</a></div></div>`;
+    const chip = $("#uchip");
+    chip.onclick = e => { if (!e.target.closest(".user-menu")) chip.classList.toggle("open"); };
+    document.addEventListener("click", e => { if (!e.target.closest("#uchip")) chip.classList.remove("open"); });
+    $("#um-sync").onclick = () => { chip.classList.remove("open"); steamImport(); };
+    $("#um-out").onclick = () => { store.set("steam_login", null); store.set("steam_profile", null); renderSteamBox(); route(); };
+  };
+  const quick = store.get("steam_profile", null);
+  draw(quick && quick.steamid === id ? quick : { steamid: id, name: "Steam…" });
+  draw(await steamProfile(id));
 }
 
 function setupSidebar() {
-  document.body.dataset.bg = new URLSearchParams(location.search).get("bg") || localStorage.getItem("bg") || "mesh";
+  document.body.dataset.bg = new URLSearchParams(location.search).get("bg") || localStorage.getItem("bg") || "tactical";
   steamLoginReturn();
   renderSteamBox();
   $$("#currency-seg button").forEach(b => {
@@ -91,8 +118,11 @@ function setupSidebar() {
 function pageLogin(id) {
   if (/^\d{17}$/.test(id)) {
     store.set("steam_login", id); store.set("steam_id", "https://steamcommunity.com/profiles/" + id);
+    store.set("steam_profile", null);
     renderSteamBox(); toast("Ви ввійшли через Steam");
-    sessionStorage.removeItem("steam_asked");
+    location.replace("#/my");
+    steamImport();
+    return;
   }
   location.replace("#/my");
 }
@@ -117,6 +147,20 @@ const head = (title, sub = "", right = "") =>
 const foot = () => `<footer class="foot">Ціни з 11 маркетів оновлюються щогодини безкоштовним збирачем на GitHub. Це не фінансова порада.</footer>`;
 const priceCell = (v, m) => `<div class="pricecell"><b>${money(v)}</b><small>${m ? esc(MARKET_TITLES[m] || m) : ""}</small></div>`;
 const marketsCount = r => r.p.filter(Boolean).length;
+
+// За якою ціною рахувати «Мої скіни»
+function valueSources() {
+  return [["ref", "Ринкова ціна (медіана)"], ["best", "Найдешевше купити"], ["sell", "Продати одразу (ордер)"],
+    ...S.markets.map(m => [m, MARKET_TITLES[m] || m])];
+}
+function valueOf(r, src) {
+  if (!r) return null;
+  if (src === "ref") return r.ref ?? r.best;
+  if (src === "best") return r.best ?? r.ref;
+  if (src === "sell") return r.sell;
+  const i = S.markets.indexOf(src);
+  return i >= 0 ? r.p[i] : r.ref;
+}
 
 // ================================================================== Ринок
 
@@ -418,15 +462,19 @@ function dealDialog(name, done) {
 async function pageMy() {
   const list = store.get("my", []);
   app.innerHTML = head("Мої скіни", "Зберігаються лише у вашому браузері",
-    `${store.get("steam_login", null) ? `<button class="btn steam" id="b-steam">${STEAM_SVG}<span>Оновити інвентар зі Steam</span></button>` : steamButton()}<button class="btn" id="b-add">+ Додати вручну</button>
+    `<span class="muted">Рахувати за</span><select class="input" id="my-src">${valueSources().map(([k, t]) => `<option value="${k}">${t}</option>`).join("")}</select>
+     ${store.get("steam_login", null) ? `<button class="btn steam" id="b-steam">${STEAM_SVG}<span>Оновити інвентар</span></button>` : steamButton()}<button class="btn" id="b-add">+ Додати вручну</button>
      <button class="btn ghost" id="b-exp">Резервна копія</button>`) +
     `<div class="grid kpis" id="kpis"></div>
-     <div class="grid chart-card"><div class="card"><h3>Вартість портфеля <small>за ринковою ціною</small></h3><div class="chart-box" id="pchart" style="height:260px"></div></div>
+     <div class="grid chart-card"><div class="card"><h3>Вартість портфеля <small>історія за ринковою ціною</small></h3><div class="chart-box" id="pchart" style="height:260px"></div></div>
      <div class="card" id="sellpanel"></div></div>
      <div class="card mt" style="padding:6px 6px 0" id="tbl"></div>` + foot();
   $("#b-add").onclick = () => myDialog(null, route);
   $("#b-steam")?.addEventListener("click", steamImport);
-  if (store.get("steam_login", null) && !list.some(x => x.source === "steam") && !sessionStorage.getItem("steam_asked")) { sessionStorage.setItem("steam_asked", "1"); setTimeout(steamImport, 300); }
+  const src = store.get("my_src", "ref");
+  $("#my-src").value = src;
+  $("#my-src").onchange = () => { store.set("my_src", $("#my-src").value); route(); };
+  const val = r => valueOf(r, src);
   $("#b-exp").onclick = backupDialog;
   if (!list.length) {
     $("#kpis").innerHTML = "";
@@ -437,12 +485,12 @@ async function pageMy() {
   }
   const items = list.map(x => ({ ...x, r: S.byName.get(x.name) })).filter(x => x.r);
   const sum = f => items.reduce((s, x) => s + (f(x) || 0) * x.qty, 0);
-  const total = sum(x => x.r.ref ?? x.r.best);
-  const prev24 = sum(x => (x.r.c24 != null ? (x.r.ref ?? 0) / (1 + x.r.c24 / 100) : x.r.ref));
+  const total = sum(x => val(x.r));
+  const prev24 = sum(x => (x.r.c24 != null ? (val(x.r) ?? 0) / (1 + x.r.c24 / 100) : val(x.r)));
   const sellAll = sum(x => x.r.sell);
   const withBuy = items.filter(x => x.buy != null);
   const invested = withBuy.reduce((s, x) => s + x.buy * x.qty, 0);
-  const nowBought = withBuy.reduce((s, x) => s + (x.r.ref ?? 0) * x.qty, 0);
+  const nowBought = withBuy.reduce((s, x) => s + (val(x.r) ?? 0) * x.qty, 0);
   const kpi = (cap, val, note, c = "") => `<div class="card kpi"><div class="cap">${cap}</div><div class="val ${c}">${val}</div><div class="note">${note}</div></div>`;
   $("#kpis").innerHTML =
     kpi("Вартість", money(total), `${items.reduce((s, x) => s + x.qty, 0)} предметів`) +
@@ -460,14 +508,14 @@ async function pageMy() {
     { key: "name", title: "Скін", l: true, sort: x => x.name, html: x => nameCell(x.name) },
     { key: "qty", title: "К-сть", sort: x => x.qty, html: x => x.qty },
     { key: "buy", title: "Купівля ✎", sort: x => x.buy, html: x => (x.buy != null ? money(x.buy) : `<span class="muted">—</span>`) },
-    { key: "price", title: "Ціна", sort: x => x.r.ref, html: x => `<b>${money(x.r.ref)}</b>` },
+    { key: "price", title: "Ціна", sort: x => val(x.r), html: x => `<b>${money(val(x.r))}</b>` },
     { key: "c24", title: "24 год", sort: x => x.r.c24, html: x => chg(x.r.c24) },
     { key: "c7", title: "7 днів", sort: x => x.r.c7, html: x => chg(x.r.c7) },
     { key: "spark", title: "Тренд", html: x => spark(x.r.sp) },
     { key: "sell", title: "Продати одразу", sort: x => x.r.sell, html: x => priceCell(x.r.sell, x.r.sellM) },
-    { key: "value", title: "Вартість", sort: x => (x.r.ref || 0) * x.qty, html: x => `<b>${money((x.r.ref || 0) * x.qty)}</b>` },
-    { key: "pnl", title: "Прибуток", sort: x => (x.buy != null ? ((x.r.ref || 0) - x.buy) * x.qty : null),
-      html: x => (x.buy != null ? `<span class="${cls((x.r.ref || 0) - x.buy)}">${money(((x.r.ref || 0) - x.buy) * x.qty)}</span>` : `<span class="muted">—</span>`) },
+    { key: "value", title: "Вартість", sort: x => (val(x.r) || 0) * x.qty, html: x => `<b>${money((val(x.r) || 0) * x.qty)}</b>` },
+    { key: "pnl", title: "Прибуток", sort: x => (x.buy != null ? ((val(x.r) || 0) - x.buy) * x.qty : null),
+      html: x => (x.buy != null ? `<span class="${cls((val(x.r) || 0) - x.buy)}">${money(((val(x.r) || 0) - x.buy) * x.qty)}</span>` : `<span class="muted">—</span>`) },
     { key: "x", title: "", html: () => `<span class="x" data-act="edit" title="Змінити">✎</span>` },
   ], { sortKey: "value", pageSize: 200, onRow: (x, e) => (e.target.closest("[data-act=edit]") || e.target.closest("td:nth-child(3)") ? myDialog(x.name, route) : (location.hash = itemHref(x.name))) });
   $$("#tbl [data-act=edit]").forEach(el => el.addEventListener("click", e => { const tr = e.target.closest("tr"); myDialog(items[+tr.dataset.i].name, route); }));
@@ -482,7 +530,7 @@ async function pageMy() {
       for (const [t, v] of seriesPoints(h, "ref", 99999)) byT.set(t, (byT.get(t) || 0) + v * items[k].qty);
     });
     const pts = [...byT.entries()].sort((a, b) => a[0] - b[0]);
-    if (document.body.contains($("#pchart"))) lineChart($("#pchart"), [{ label: "Портфель", color: "#7c83ff", fill: true, points: pts }]);
+    if (document.body.contains($("#pchart"))) lineChart($("#pchart"), [{ label: "Портфель", color: accent(), fill: true, points: pts }]);
   } catch { $("#pchart").innerHTML = `<div class="empty">Не вдалося завантажити історію.</div>`; }
 }
 
@@ -510,15 +558,28 @@ async function steamImport() {
       const d = await r.json();
       if (d.items) {
         const res = mergeInventory(d.items);
-        toast(`Інвентар оновлено: ${res.total} предметів${res.added ? `, нових ${res.added}` : ""}`); route(); return;
+        toast(`Інвентар ${d.stale ? "(збережена копія) " : ""}оновлено: ${res.total} предметів${res.added ? `, нових ${res.added}` : ""}`);
+        if (location.hash.startsWith("#/my")) route(); else location.hash = "#/my";
+        return;
       }
-      if (d.error === "private") { toast("Інвентар приватний — відкрийте його в налаштуваннях приватності Steam"); return; }
-      toast(d.error === "rate_limit" ? "Steam зараз обмежує запити — імпортуйте вручну або спробуйте за кілька хвилин" : "Steam не відповів — можна імпортувати вручну");
-      steamImportManual();
-    } catch { toast("Не вдалося зв'язатися із сервером"); steamImportManual(); }
+      steamProblem(d.error === "private" ? "private" : "busy");
+    } catch { steamProblem("busy"); }
     return;
   }
   steamImportManual();
+}
+
+function steamProblem(kind) {
+  modal(kind === "private"
+    ? `<h3>Інвентар прихований</h3><p class="muted">Steam не показує ваш інвентар, бо він приватний. Відкрийте <b>Steam → Профіль → Редагувати профіль → Приватність</b> і встановіть «Інвентар: Публічний». Потім натисніть «Спробувати ще раз».</p>
+       <div class="row"><button class="btn primary" id="p-retry">Спробувати ще раз</button><a class="btn" target="_blank" rel="noopener" href="https://steamcommunity.com/my/edit/settings">Відкрити налаштування Steam ↗</a><button class="btn ghost" data-close>Закрити</button></div>`
+    : `<h3>Steam зараз перевантажений</h3><p class="muted">Steam тимчасово не віддав інвентар. Так буває кілька хвилин — спробуйте ще раз трохи пізніше.</p>
+       <div class="row"><button class="btn primary" id="p-retry">Спробувати ще раз</button><button class="btn ghost" data-close>Закрити</button></div>
+       <p class="hint mt"><a id="p-manual" style="cursor:pointer;text-decoration:underline">Інший спосіб імпорту</a></p>`,
+  (bg, close) => {
+    $("#p-retry", bg).onclick = () => { close(); steamImport(); };
+    $("#p-manual", bg)?.addEventListener("click", () => { close(); steamImportManual(); });
+  });
 }
 
 function steamImportManual() {
@@ -694,7 +755,7 @@ async function pageCompare() {
        <div class="chart-box" id="chart"></div></div>` + foot();
   autocomplete($("#c-add"), n => { compareAdd(n); route(); });
   if (!list.length) { $("#cards").innerHTML = `<div class="card empty"><b>Нічого порівнювати</b>Додайте 2–3 скіни через пошук або кнопку «⇄ Порівняти» на сторінці скіна.</div>`; $("#chart").innerHTML = ""; return; }
-  const colors = ["#7c83ff", "#3ddc97", "#f5b94a"];
+  const colors = [accent(), "#3ddc97", "#6ea8ff"];
   $("#cards").innerHTML = list.map((n, k) => {
     const r = S.byName.get(n), i = info(n);
     return `<div class="card" style="border-top:3px solid ${colors[k]}"><div class="row"><div class="grow"></div><span class="x" data-del="${esc(n)}" style="cursor:pointer;color:var(--muted)">✕</span></div>
