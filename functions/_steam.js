@@ -134,16 +134,29 @@ export async function profile(steamid, ctx) {
 
 // ---------------------------------------------------------------- інвентар
 
-function countNew(data, counts) {
+// Наліпки й брелоки на предметі: Steam кладе їх в опис як <img title="Sticker: …">
+export function extras(d) {
+  const out = [];
+  for (const x of d.descriptions || []) {
+    const v = String(x.value || "");
+    if (!/sticker_info|keychain_info|title="(Sticker|Charm|Patch): /.test(v + (x.name || ""))) continue;
+    for (const m of v.matchAll(/title="(Sticker|Charm|Patch): ([^"]{1,120})"/g)) out.push(`${m[1]} | ${m[2].replace(/&amp;/g, "&").replace(/&#39;/g, "'")}`);
+  }
+  return out.slice(0, 8);
+}
+function countNew(data, counts, stick = {}) {
   const desc = new Map(data.descriptions.map(d => [`${d.classid}_${d.instanceid}`, d]));
   for (const a of data.assets) {
     const d = desc.get(`${a.classid}_${a.instanceid}`);
-    if (d && d.marketable) counts[d.market_hash_name] = (counts[d.market_hash_name] || 0) + Number(a.amount || 1);
+    if (!d || !d.marketable) continue;
+    counts[d.market_hash_name] = (counts[d.market_hash_name] || 0) + Number(a.amount || 1);
+    const e = extras(d);
+    if (e.length) (stick[d.market_hash_name] ||= []).push(e);
   }
 }
 
 async function inventoryNew(steamid, tries = 4) {
-  const counts = {};
+  const counts = {}, stick = {};
   let start = null;
   for (let page = 0; page < 10; page++) {
     const r = await steamGet(`https://steamcommunity.com/inventory/${steamid}/730/2?l=english&count=1000` + (start ? `&start_assetid=${start}` : ""), tries);
@@ -151,11 +164,11 @@ async function inventoryNew(steamid, tries = 4) {
     if (!r.ok) return { error: r.status === 429 ? "rate_limit" : "steam", status: r.status };
     const data = await r.json().catch(() => null);
     if (!data) return { error: "private" };
-    if (data.assets && data.descriptions) countNew(data, counts);
+    if (data.assets && data.descriptions) countNew(data, counts, stick);
     if (!data.more_items || !data.last_assetid) break;
     start = data.last_assetid;
   }
-  return { items: counts };
+  return { items: counts, stickers: stick };
 }
 
 async function inventoryLegacy(steamid) {
@@ -164,13 +177,16 @@ async function inventoryLegacy(steamid) {
   if (!r.ok) return { error: r.status === 429 ? "rate_limit" : "steam", status: r.status };
   const data = await r.json().catch(() => null);
   if (!data || data.success === false) return { error: "private" };
-  const counts = {};
+  const counts = {}, stick = {};
   const desc = data.rgDescriptions || {};
   for (const a of Object.values(data.rgInventory || {})) {
     const d = desc[`${a.classid}_${a.instanceid}`];
-    if (d && d.marketable) counts[d.market_hash_name] = (counts[d.market_hash_name] || 0) + Number(a.amount || 1);
+    if (!d || !d.marketable) continue;
+    counts[d.market_hash_name] = (counts[d.market_hash_name] || 0) + Number(a.amount || 1);
+    const e = extras(d);
+    if (e.length) (stick[d.market_hash_name] ||= []).push(e);
   }
-  return { items: counts };
+  return { items: counts, stickers: stick };
 }
 
 // ---------------------------------------------------------------- запасний шлях через GitHub
@@ -196,6 +212,16 @@ async function dispatch(env, steamid) {
 }
 const relayReady = env => !!(env.INV && env.GH_TOKEN && env.PUSH_SECRET);
 
+function cleanStickers(st, items) {
+  const out = {};
+  if (!st || typeof st !== "object") return out;
+  for (const [n, list] of Object.entries(st)) {
+    if (!items[n] || !Array.isArray(list)) continue;
+    out[n] = list.slice(0, 200).map(a => (Array.isArray(a) ? a.filter(x => typeof x === "string" && x.length <= 140).slice(0, 8) : [])).filter(a => a.length);
+  }
+  return out;
+}
+
 /** Приймає інвентар від завдання GitHub. */
 export async function inventoryPush(request, env) {
   if (!env.INV || !env.PUSH_SECRET) return json({ error: "off" }, 503);
@@ -210,7 +236,7 @@ export async function inventoryPush(request, env) {
     for (const [n, q] of Object.entries(body.items).slice(0, 5000)) {
       if (typeof n === "string" && n.length <= 200) items[n] = Math.max(1, Math.min(100000, parseInt(q) || 1));
     }
-    rec = { items, ts: Math.floor(Date.now() / 1000) };
+    rec = { items, stickers: cleanStickers(body.stickers, items), ts: Math.floor(Date.now() / 1000) };
   }
   await env.INV.put(`inv:${body.id}`, JSON.stringify(rec), { expirationTtl: 30 * 86400 });
   await env.INV.delete(`disp:${body.id}`);
@@ -221,7 +247,7 @@ export async function inventory(steamid, ctx, env = {}) {
   const now = Math.floor(Date.now() / 1000);
   const saved = env.INV ? await env.INV.get(`inv:${steamid}`, "json").catch(() => null) : null;
   if (saved && now - saved.ts < 600) {                                   // свіже (до 10 хв) — віддаємо одразу
-    return saved.items ? json({ steamid, items: saved.items, ts: saved.ts }) : json({ error: saved.error || "private" });
+    return saved.items ? json({ steamid, items: saved.items, stickers: saved.stickers || {}, ts: saved.ts }) : json({ error: saved.error || "private" });
   }
   const fresh = await cached(`inventory/${steamid}`, 300, ctx, async () => {
     let res = await inventoryNew(steamid, relayReady(env) ? 1 : 4);
@@ -233,8 +259,8 @@ export async function inventory(steamid, ctx, env = {}) {
     return res;
   });
   if (fresh.items) {
-    if (env.INV) ctx.waitUntil(env.INV.put(`inv:${steamid}`, JSON.stringify({ items: fresh.items, ts: fresh.ts }), { expirationTtl: 30 * 86400 }));
-    return json({ steamid: fresh.steamid, items: fresh.items, ts: fresh.ts });
+    if (env.INV) ctx.waitUntil(env.INV.put(`inv:${steamid}`, JSON.stringify({ items: fresh.items, stickers: fresh.stickers || {}, ts: fresh.ts }), { expirationTtl: 30 * 86400 }));
+    return json({ steamid: fresh.steamid, items: fresh.items, stickers: fresh.stickers || {}, ts: fresh.ts });
   }
   if (fresh.error === "private") return json({ error: "private" });
   if (relayReady(env)) {
@@ -242,10 +268,10 @@ export async function inventory(steamid, ctx, env = {}) {
     if (!(await env.INV.get(`disp:${steamid}`))) {
       const ok = await dispatch(env, steamid).catch(() => false);
       if (ok) await env.INV.put(`disp:${steamid}`, "1", { expirationTtl: 120 });
-      else return saved?.items ? json({ steamid, items: saved.items, ts: saved.ts, stale: true }) : json({ error: "relay" });
+      else return saved?.items ? json({ steamid, items: saved.items, stickers: saved.stickers || {}, ts: saved.ts, stale: true }) : json({ error: "relay" });
     }
-    return saved?.items ? json({ steamid, items: saved.items, ts: saved.ts, stale: true, pending: true }) : json({ pending: true });
+    return saved?.items ? json({ steamid, items: saved.items, stickers: saved.stickers || {}, ts: saved.ts, stale: true, pending: true }) : json({ pending: true });
   }
-  if (saved?.items) return json({ steamid, items: saved.items, ts: saved.ts, stale: true });
+  if (saved?.items) return json({ steamid, items: saved.items, stickers: saved.stickers || {}, ts: saved.ts, stale: true });
   return json(fresh);
 }

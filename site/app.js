@@ -4,6 +4,7 @@ import {
   MARKET_TITLES, MARKET_KIND, MARKET_LINKS, WEARS, WEAR_UA, WEAR_SHORT, WEAR_FLOATS, RARITY_UA, TYPE_UA,
   CUR, loadRate, money, pct, cls, store,
 } from "./data.js";
+import { lang, setLang, startI18n } from "./i18n.js";
 import { DEFAULT_FEES, sellOptions, dealVerdict, tradeup, nextRarity, RARITY_ORDER, fifoPnl, watchStatus } from "./calc.js";
 import {
   esc, $, $$, itemHref, toast, photo, nameCell, chg, spark, lineChart, autocomplete, modal, sortableTable,
@@ -57,7 +58,7 @@ async function steamProfile(id) {
   return cachedP && cachedP.steamid === id ? cachedP : { steamid: id, name: "Гравець Steam" };
 }
 // аватарка лише з серверів Steam
-const safeAvatar = u => (typeof u === "string" && /^https:\/\/avatars\.(cloudflare|akamai|fastly)\.steamstatic\.com\/[\w./-]+$/.test(u) ? u : "");
+const safeAvatar = u => (typeof u === "string" && /^https:\/\/([\w-]+\.)*steamstatic\.com\/[\w./-]+$/.test(u) ? u : "");
 
 function syncText() {
   const s = store.get("steam_sync", null);
@@ -74,7 +75,7 @@ async function renderSteamBox() {
   const draw = p => {
     const s = store.get("steam_sync", null);
     const av = safeAvatar(p.avatarSmall || p.avatar);
-    box.innerHTML = `<div class="user-chip" id="uchip" title="${esc(syncText())}">${av ? `<img src="${esc(av)}" alt="" referrerpolicy="no-referrer">` : `<span class="ava"></span>`}
+    box.innerHTML = `<div class="user-chip" id="uchip" title="${esc(syncText())}">${av ? `<img class="avatar" src="${esc(av)}" alt="" data-retry="1">` : `<span class="ava"></span>`}
       <span class="nick">${esc(p.name)}</span><span class="sync ${SYNC.busy || SYNC.waiting ? "busy" : s && !s.ok ? "err" : ""}"></span><span class="chev">▾</span>
       <div class="user-menu"><div class="who">Ви ввійшли через Steam<br>${esc(syncText())}</div>
         <a href="#/my">${STEAM_SVG.replace("<svg", '<svg width="16" height="16"')} Мої скіни</a>
@@ -97,6 +98,11 @@ document.addEventListener("click", e => { if (!e.target.closest("#uchip")) $("#u
 
 function setupSidebar() {
   renderSteamBox();
+  startI18n();
+  $$("#lang-seg button").forEach(b => {
+    b.classList.toggle("on", b.dataset.lang === lang());
+    b.onclick = () => { if (b.dataset.lang !== lang()) setLang(b.dataset.lang); };
+  });
   $$("#currency-seg button").forEach(b => {
     b.classList.toggle("on", b.dataset.cur === CUR.code);
     b.onclick = () => {
@@ -142,7 +148,7 @@ async function steamSync(force = false) {
     return;
   }
   if (res && res.items && typeof res.items === "object") {
-    const m = mergeInventory(res.items);
+    const m = mergeInventory(res.items, res.stickers && typeof res.stickers === "object" ? res.stickers : {});
     store.set("steam_sync", { t: Math.floor(Date.now() / 1000), ok: true, count: m.total, stale: !!res.stale });
     if (m.added && !force) toast(`Нові предмети в інвентарі: ${m.added}`);
   }
@@ -167,7 +173,7 @@ async function steamSync(force = false) {
 }
 function refreshMy() { if (location.hash.startsWith("#/my")) route(); }
 
-function mergeInventory(counts) {
+function mergeInventory(counts, stickers = {}) {
   const my = store.get("my", []);
   const now = Date.now() / 1000;
   let added = 0;
@@ -175,8 +181,9 @@ function mergeInventory(counts) {
   for (const n of names) {
     const q = Math.max(1, Math.min(10000, parseInt(counts[n]) || 1));
     const ex = my.find(x => x.name === n);
-    if (ex) { if (ex.source === "steam") ex.qty = q; }
-    else { my.push({ name: n, qty: q, buy: null, added: now, addPrice: S.byName.get(n)?.ref ?? null, source: "steam" }); added++; }
+    const st = Array.isArray(stickers[n]) ? stickers[n].slice(0, 200).map(a => a.filter(x => typeof x === "string").slice(0, 8)) : [];
+    if (ex) { if (ex.source === "steam") { ex.qty = q; ex.stickers = st; } }
+    else { my.push({ name: n, qty: q, buy: null, added: now, addPrice: S.byName.get(n)?.ref ?? null, source: "steam", stickers: st }); added++; }
   }
   const kept = my.filter(x => x.source !== "steam" || names.has(x.name));   // продані предмети прибираємо
   store.set("my", kept);
@@ -213,24 +220,21 @@ const kpi = (cap, val, note, c = "") => `<div class="card kpi"><div class="cap">
 const select = (id, opts, value) => `<select class="input" id="${id}">${opts.map(([k, t]) => `<option value="${esc(k)}" ${k === value ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
 
 // ---------------------------------------------------------------- за якою ціною рахувати
-// buy:<market> — скільки коштує купити там; sell:<market> — скільки отримаєте на руки, якщо продасте там.
+// buy:<market> — скільки коштує купити там; sell:<market> — скільки реально отримаєте, продавши в ордер на купівлю.
+// Продаж показуємо лише там, де маркет публікує справжні ціни викупу (ордери), без вигаданих відсотків.
 const fees = () => ({ ...DEFAULT_FEES, ...store.get("fees", {}) });
 const orderOf = (r, m) => { const k = S.orderMarkets.indexOf(m); return k >= 0 ? r.o[k] : null; };
-function valueSources() {
-  const sellable = S.markets.filter(m => !["csmoney", "lootfarm"].includes(m));
-  return [
-    { label: "Загальне", opts: [["ref", "Ринкова ціна (медіана 6 маркетів)"], ["best", "Найдешевша пропозиція"], ["sell", "Продати одразу — найкращий ордер"]] },
-    { label: "Продати (отримаєте на руки)", opts: sellable.map(m => [`sell:${m}`, `Продати на ${MARKET_TITLES[m]}`]) },
-    { label: "Купити (ціна на маркеті)", opts: S.markets.map(m => [`buy:${m}`, `Купити на ${MARKET_TITLES[m]}`]) },
-  ];
+const GENERAL_SRC = [["ref", "Ринкова ціна", "медіана 6 маркетів"], ["best", "Найдешевше купити", "серед усіх маркетів"], ["sell", "Найвигідніше продати", "найвищий ордер на купівлю"]];
+function srcTitle(src) {
+  const g = GENERAL_SRC.find(x => x[0] === src);
+  if (g) return g[1];
+  const [kind, m] = String(src).split(":");
+  return `${MARKET_TITLES[m] || m} · ${kind === "sell" ? "продати" : "купити"}`;
 }
-function srcTitle(src) { for (const g of valueSources()) for (const [k, t] of g.opts) if (k === src) return t; return "Ринкова ціна"; }
 function sellNet(r, m) {
-  const f = fees()[m] ?? .05;
   const order = orderOf(r, m);
-  if (order) return Math.round(order * (1 - f) * 100) / 100;                       // одразу в ордер на купівлю
-  const list = r.p[S.markets.indexOf(m)];
-  return list ? Math.round((list - .01) * (1 - f) * 100) / 100 : null;            // виставити трохи дешевше за найдешевшого
+  if (!order) return null;
+  return Math.round(order * (1 - (fees()[m] ?? .05)) * 100) / 100;
 }
 function valueOf(r, src) {
   if (!r) return null;
@@ -242,7 +246,29 @@ function valueOf(r, src) {
   const i = S.markets.indexOf(m);
   return i >= 0 ? r.p[i] : r.ref;
 }
-const srcSelect = (id, value) => `<select class="input" id="${id}">${valueSources().map(g => `<optgroup label="${esc(g.label)}">${g.opts.map(([k, t]) => `<option value="${esc(k)}" ${k === value ? "selected" : ""}>${esc(t)}</option>`).join("")}</optgroup>`).join("")}</select>`;
+/** Вибір ціни: список маркетів, у кожного — «Купити» і «Продати». total(src) — сума для підказки. */
+function srcPicker(host, value, onPick, total = null) {
+  const fmt = src => (total ? money(total(src)) : "");
+  const markets = S.markets.filter(m => !["csmoney", "lootfarm"].includes(m));
+  host.innerHTML = `<div class="picker"><button class="input picker-btn" type="button"><span class="pk-l">Рахувати за</span><b>${esc(srcTitle(value))}</b><i>▾</i></button>
+    <div class="picker-menu">
+      ${GENERAL_SRC.map(([k, t, n]) => `<a class="pk-opt ${k === value ? "on" : ""}" data-src="${k}"><span><b>${t}</b><small>${n}</small></span><em>${fmt(k)}</em></a>`).join("")}
+      <div class="pk-sep">Маркет</div>
+      ${markets.map(m => {
+        const canSell = S.orderMarkets.includes(m);
+        const open = value.endsWith(":" + m);
+        return `<div class="pk-m ${open ? "open" : ""}"><a class="pk-name" data-m="${m}"><b>${MARKET_TITLES[m]}</b><i>▸</i></a>
+          <div class="pk-sub"><a class="pk-opt ${value === "buy:" + m ? "on" : ""}" data-src="buy:${m}"><span>Купити</span><em>${fmt("buy:" + m)}</em></a>
+          ${canSell ? `<a class="pk-opt ${value === "sell:" + m ? "on" : ""}" data-src="sell:${m}"><span>Продати <small>на руки, в ордер</small></span><em>${fmt("sell:" + m)}</em></a>`
+            : `<span class="pk-na">Продати: маркет не публікує ціни викупу</span>`}</div></div>`;
+      }).join("")}
+    </div></div>`;
+  const root = $(".picker", host);
+  $(".picker-btn", root).onclick = e => { e.stopPropagation(); root.classList.toggle("open"); };
+  $$(".pk-name", root).forEach(a => (a.onclick = e => { e.stopPropagation(); a.parentElement.classList.toggle("open"); }));
+  $$(".pk-opt", root).forEach(a => (a.onclick = () => { root.classList.remove("open"); onPick(a.dataset.src); }));
+}
+document.addEventListener("click", e => { $$(".picker.open").forEach(p => { if (!p.contains(e.target)) p.classList.remove("open"); }); });
 
 // ================================================================== Ринок
 
@@ -383,10 +409,11 @@ async function pageItem(name) {
           <span>${[i.wearUa, i.typeUa].filter(Boolean).map(esc).join(" · ")}</span></div></div>
       <div class="row">
         <button class="btn ${watched ? "on" : ""}" id="b-watch">${watched ? "★ У бажаному" : "☆ У бажане"}</button>
-        <button class="btn" id="b-cmp">⇄ Порівняти</button>
-        <button class="btn" id="b-my">${my ? "✓ У моїх скінах" : "+ До моїх скінів"}</button>
-        <button class="btn" id="b-deal">+ Угода</button>
-        <button class="btn ghost" id="b-copy" title="Копіювати назву">⧉</button>
+        <div class="more-menu" id="b-more"><button class="btn" type="button">Ще ▾</button><div class="mm">
+          <a id="b-my">${my ? "✓ У моїх скінах — змінити" : "＋ Додати до моїх скінів"}</a>
+          <a id="b-cmp">⇄ Порівняти з іншим</a>
+          <a id="b-deal">✎ Записати угоду</a>
+          <a id="b-copy">⧉ Копіювати назву</a></div></div>
       </div>
     </div>
     <div class="grid hero">
@@ -424,6 +451,8 @@ async function pageItem(name) {
     </div>` + foot();
 
   $$(".wear[data-n]").forEach(el => el.addEventListener("click", () => { if (!el.classList.contains("na")) location.hash = itemHref(el.dataset.n); }));
+  $("#b-more button").onclick = e => { e.stopPropagation(); $("#b-more").classList.toggle("open"); };
+  document.addEventListener("click", function off(e) { const m = $("#b-more"); if (!m) return document.removeEventListener("click", off); if (!m.contains(e.target)) m.classList.remove("open"); });
   $("#b-copy").onclick = () => { navigator.clipboard?.writeText(name); toast("Назву скопійовано"); };
   $("#b-watch").onclick = () => watchDialog(name, () => route());
   $("#b-cmp").onclick = () => { compareAdd(name); location.hash = "#/compare"; };
@@ -580,14 +609,25 @@ function myNotice() {
   return "";
 }
 
+// наліпки під назвою скіна: фото + ціна кожної й сума
+function stickerStrip(x, sum) {
+  const all = (x.stickers || []).flat();
+  if (!all.length) return "";
+  const first = x.stickers[0];
+  const price = n => S.byName.get(n)?.best ?? S.byName.get(n)?.ref;
+  return `<div class="stk">${first.map(n => `<span class="stk-i" title="${esc(n.replace(/^(Sticker|Charm|Patch) \| /, ""))} — ${money(price(n))}">${photo(n, { size: "96fx96f" })}</span>`).join("")}
+    <span class="stk-sum">${x.stickers.length > 1 ? `${x.stickers.length} шт. з наліпками · ` : ""}наліпки ${money(sum)}</span></div>`;
+}
+
 async function pageMy() {
   const list = store.get("my", []);
-  const src = store.get("my_src", "ref");
+  let src = store.get("my_src", "ref");
+  if (!(GENERAL_SRC.some(g => g[0] === src) || /^(buy|sell):\w+$/.test(src))) src = "ref";
   const sort = MY_SORTS.some(s => s[0] === store.get("my_sort")) ? store.get("my_sort") : "value:desc";
   const s = store.get("steam_sync", null);
   const sub = loggedIn() && s?.ok ? `Інвентар Steam підтягується сам · ${syncText().toLowerCase()}` : "Зберігаються лише у вашому браузері";
   app.innerHTML = head("Мої скіни", sub,
-    `<label class="row" style="gap:8px"><span class="muted">Рахувати за</span>${srcSelect("my-src", src)}</label>
+    `<div id="my-src"></div>
      ${select("my-sort", MY_SORTS, sort)}
      <button class="btn" id="b-add">+ Додати вручну</button>`) +
     myNotice() +
@@ -597,17 +637,22 @@ async function pageMy() {
      <div class="card flush mt" id="tbl"></div>
      ${loggedIn() ? `<p class="hint mt">Предмети з трейд-баном Steam показує лише власнику, тому сайт їх не бачить. Їх можна додати кнопкою «+ Додати вручну» (вони позначаться ✎).</p>` : ""}` + foot();
   $("#b-add").onclick = () => myDialog(null, route);
-  $("#my-src").onchange = () => { store.set("my_src", $("#my-src").value); route(); };
+  const pickSrc = v => { store.set("my_src", v); route(); };
   if (!list.length) {
     $("#kpis").innerHTML = "";
     $("#tbl").innerHTML = `<div class="empty"><b>Тут поки порожньо</b>${loggedIn() ? "Чекаю на інвентар зі Steam або додайте скіни вручну." : "Увійдіть через Steam або додайте скіни вручну — вартість і прибуток порахуються автоматично."}</div>`;
     $("#pchart").innerHTML = `<div class="empty">Графік з'явиться, коли будуть скіни.</div>`;
     $("#sellpanel").innerHTML = `<h3>Де продати дорожче</h3><div class="muted">Поки немає скінів.</div>`;
+    srcPicker($("#my-src"), src, pickSrc);
     return;
   }
   const val = r => valueOf(r, src);
   const items = list.map(x => ({ ...x, r: S.byName.get(x.name) })).filter(x => x.r);
   const qtyAll = items.reduce((t, x) => t + x.qty, 0);
+  srcPicker($("#my-src"), src, pickSrc, k => items.reduce((t, x) => t + (valueOf(x.r, k) || 0) * x.qty, 0));
+  // наліпки й брелоки на ваших скінах
+  const stickerSum = x => (x.stickers || []).reduce((t, a) => t + a.reduce((u, n) => u + (S.byName.get(n)?.best ?? S.byName.get(n)?.ref ?? 0), 0), 0);
+  const stickersAll = items.reduce((t, x) => t + stickerSum(x), 0);
   const sum = f => items.reduce((t, x) => t + (f(x) || 0) * x.qty, 0);
   const total = sum(x => val(x.r));
   const prev24 = sum(x => (x.r.c24 != null ? (val(x.r) ?? 0) / (1 + x.r.c24 / 100) : val(x.r)));
@@ -619,7 +664,7 @@ async function pageMy() {
   const withSince = items.filter(x => sinceOf(x) != null);
   const sinceThen = withSince.reduce((t, x) => t + x.addPrice * x.qty, 0), sinceNow = withSince.reduce((t, x) => t + x.r.ref * x.qty, 0);
   $("#kpis").innerHTML =
-    kpi("Вартість", money(total), `${qtyAll} предметів · ${esc(srcTitle(src).toLowerCase())}`) +
+    kpi("Вартість", money(total), `${qtyAll} предметів · ${esc(srcTitle(src).toLowerCase())}${stickersAll ? ` · наліпки окремо ${money(stickersAll)}` : ""}`) +
     kpi("За день", (total - prev24 >= 0 ? "+" : "") + money(total - prev24), pct(prev24 ? (total / prev24 - 1) * 100 : null), cls(total - prev24)) +
     kpi("Продати все одразу", money(sellAll), "найвищі ордери на купівлю, до комісії") +
     (withBuy.length
@@ -628,11 +673,11 @@ async function pageMy() {
   const top = [...items].sort((a, b) => (b.r.ref || 0) - (a.r.ref || 0))[0];
   const offers = S.markets.filter(m => !["csmoney", "lootfarm"].includes(m)).map(m => [m, sellNet(top.r, m)]).filter(([, v]) => v).sort((a, b) => b[1] - a[1]).slice(0, 6);
   const maxO = offers[0]?.[1] || 1;
-  $("#sellpanel").innerHTML = `<h3>Де продати дорожче <small>на руки після комісії</small></h3><div class="name" style="margin-bottom:16px;min-width:0">${photo(top.name)}<div><div class="nm">${esc(top.name)}</div><div class="sub2">найдорожчий у вас</div></div></div>
+  $("#sellpanel").innerHTML = `<h3>Де продати дорожче <small>на руки, в ордер на купівлю</small></h3><div class="name" style="margin-bottom:16px;min-width:0">${photo(top.name)}<div><div class="nm">${esc(top.name)}</div><div class="sub2">найдорожчий у вас</div></div></div>
     <div class="bars">${offers.map(([m, v], k) => `<div class="b"><span>${MARKET_TITLES[m]}</span><div class="track"><div class="fill" style="width:${v / maxO * 100}%;${k ? "opacity:.45" : ""}"></div></div><span class="${k ? "" : "up"}">${money(v)}</span></div>`).join("") || `<div class="muted">Пропозицій немає</div>`}</div>`;
 
   const cols = [
-    { key: "name", title: "Скін", l: true, sort: x => x.name, html: x => nameCell(x.name) },
+    { key: "name", title: "Скін", l: true, sort: x => x.name, html: x => nameCell(x.name) + stickerStrip(x, stickerSum(x)) },
     { key: "qty", title: "К-сть", sort: x => x.qty, html: x => x.qty },
     { key: "held", title: "У вас", sort: x => -x.added, html: x => `<span title="з ${new Date(x.added * 1000).toLocaleDateString("uk-UA")}">${daysSince(x.added)} ${daysWord(daysSince(x.added))}</span>${x.source === "manual" ? ` <span class="muted" title="додано вручну">✎</span>` : ""}` },
     { key: "price", title: "Ціна", sort: x => val(x.r), html: x => `<b>${money(val(x.r))}</b>` },

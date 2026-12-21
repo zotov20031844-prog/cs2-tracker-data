@@ -1,5 +1,5 @@
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://community.akamai.steamstatic.com https://community.cloudflare.steamstatic.com https://community.fastly.steamstatic.com https://steamcommunity-a.akamaihd.net https://avatars.akamai.steamstatic.com https://avatars.cloudflare.steamstatic.com https://avatars.fastly.steamstatic.com; font-src 'self'; connect-src 'self' https://raw.githubusercontent.com https://bank.gov.ua; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://steamcommunity.com; object-src 'none'; upgrade-insecure-requests
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.steamstatic.com https://steamcommunity-a.akamaihd.net https://avatars.steamstatic.com; font-src 'self'; connect-src 'self' https://raw.githubusercontent.com https://bank.gov.ua; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://steamcommunity.com; object-src 'none'; upgrade-insecure-requests
   Strict-Transport-Security: max-age=31536000; includeSubDomains
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY

@@ -30,7 +30,15 @@ async function get(url) {
 }
 
 let result = { id: req.id };
-const counts = {};
+const counts = {}, stick = {};
+function extras(d) {
+  const out = [];
+  for (const x of d.descriptions || []) {
+    const v = String(x.value || "");
+    for (const m of v.matchAll(/title="(Sticker|Charm|Patch): ([^"]{1,120})"/g)) out.push(`${m[1]} | ${m[2].replace(/&amp;/g, "&").replace(/&#39;/g, "'")}`);
+  }
+  return out.slice(0, 8);
+}
 let start = null, ok = true;
 for (let page = 0; page < 10; page++) {
   const r = await get(`https://steamcommunity.com/inventory/${req.id}/730/2?l=english&count=2000` + (start ? `&start_assetid=${start}` : ""));
@@ -42,13 +50,16 @@ for (let page = 0; page < 10; page++) {
     const desc = new Map(data.descriptions.map(d => [`${d.classid}_${d.instanceid}`, d]));
     for (const a of data.assets) {
       const d = desc.get(`${a.classid}_${a.instanceid}`);
-      if (d && d.marketable) counts[d.market_hash_name] = (counts[d.market_hash_name] || 0) + Number(a.amount || 1);
+      if (!d || !d.marketable) continue;
+      counts[d.market_hash_name] = (counts[d.market_hash_name] || 0) + Number(a.amount || 1);
+      const e = extras(d);
+      if (e.length) (stick[d.market_hash_name] ||= []).push(e);
     }
   }
   if (!data.more_items || !data.last_assetid) break;
   start = data.last_assetid;
 }
-if (ok) result.items = counts;
+if (ok) { result.items = counts; result.stickers = stick; }
 if (!ok && !result.error) { console.log("Steam не відповів"); process.exit(1); }
 
 const r = await fetch("https://cs2tracker.pages.dev/api/inventory-push", {
