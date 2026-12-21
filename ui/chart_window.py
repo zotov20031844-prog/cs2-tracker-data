@@ -84,13 +84,20 @@ class ChartWindow(QWidget):
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowIcon(make_app_icon())
         self.resize(1440, 900)
-        self.setStyleSheet(f"ChartWindow, QScrollArea > QWidget > QWidget#PageHost {{ background: {BG}; }}")
+        from ui.background import Backdrop
+        self.setStyleSheet(f"ChartWindow {{ background: {BG}; }}"
+                           "QScrollArea, QScrollArea > QWidget > QWidget, QWidget#PageHost { background: transparent; }")
+        backdrop = Backdrop()
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.viewport().setAutoFillBackground(False)
+        inner = QVBoxLayout(backdrop)
+        inner.setContentsMargins(0, 0, 0, 0)
+        inner.addWidget(self.scroll)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.scroll)
+        layout.addWidget(backdrop)
         self.go(name)
 
     def go(self, name):

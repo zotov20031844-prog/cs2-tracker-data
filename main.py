@@ -31,6 +31,7 @@ from ui.compare_tab import CompareTab
 from ui.deals_tab import DealsTab
 from ui.tools_tab import ToolsTab
 from ui.hub import hub
+from ui.background import Backdrop
 from ui.settings_tab import (DEFAULT_NOTIFY_PCT, KEY_NOTIFY, KEY_NOTIFY_PCT, KEY_TRAY, SettingsTab,
                              setting_on)
 from ui.app_icon import draw_icon, make_app_icon
@@ -250,7 +251,7 @@ class MainWindow(QMainWindow):
         content_layout.addLayout(top)
         content_layout.addWidget(self.stack, 1)
 
-        root = QWidget()
+        root = Backdrop()                  # задній фон (стиль — у «Налаштуваннях»)
         root_layout = QHBoxLayout(root)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)

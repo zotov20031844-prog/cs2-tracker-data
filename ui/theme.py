@@ -17,28 +17,28 @@ PALETTES = {
         "title": "Нічне індиго",
         "BG": "#0c0d14", "SIDEBAR": "#0a0b11", "SURFACE": "#13151f", "SURFACE_2": "#1b1e2b",
         "BORDER": "#1f2231", "BORDER_STRONG": "#2b2f43", "TEXT": "#eef0fa", "TEXT_2": "#a8adc4",
-        "MUTED": "#727892", "JUNK": "#4c5068", "ACCENT": "#7c83ff", "ACCENT_TEXT": "#ffffff",
+        "MUTED": "#727892", "JUNK": "#4c5068", "ACCENT": "#7c83ff", "ACCENT_TEXT": "#ffffff", "ACCENT_2": "#b07cff",
         "SELECT": "#23284a", "GREEN": "#3ddc97", "RED": "#ff6b6b", "AMBER": "#ffc65c",
     },
     "ocean": {    # «Океан» — темний синьо-зелений з бірюзовим акцентом
         "title": "Океан",
         "BG": "#0a1114", "SIDEBAR": "#080e10", "SURFACE": "#101a1e", "SURFACE_2": "#162329",
         "BORDER": "#1a2a30", "BORDER_STRONG": "#25393f", "TEXT": "#ecf5f6", "TEXT_2": "#a3b8bd",
-        "MUTED": "#6c858b", "JUNK": "#465b60", "ACCENT": "#2dd4bf", "ACCENT_TEXT": "#062421",
+        "MUTED": "#6c858b", "JUNK": "#465b60", "ACCENT": "#2dd4bf", "ACCENT_TEXT": "#062421", "ACCENT_2": "#38bdf8",
         "SELECT": "#163a3a", "GREEN": "#4ade80", "RED": "#fb7185", "AMBER": "#fbbf24",
     },
     "aurora": {   # «Аврора» — темно-сливовий з рожево-фіолетовим акцентом
         "title": "Аврора",
         "BG": "#100c14", "SIDEBAR": "#0d0a11", "SURFACE": "#18131e", "SURFACE_2": "#211a29",
         "BORDER": "#2a2033", "BORDER_STRONG": "#382b44", "TEXT": "#f5eff9", "TEXT_2": "#bcaec8",
-        "MUTED": "#857593", "JUNK": "#5b4e66", "ACCENT": "#c084fc", "ACCENT_TEXT": "#1a0b26",
+        "MUTED": "#857593", "JUNK": "#5b4e66", "ACCENT": "#c084fc", "ACCENT_TEXT": "#1a0b26", "ACCENT_2": "#fb7185",
         "SELECT": "#33224a", "GREEN": "#34d399", "RED": "#fb7185", "AMBER": "#fcd34d",
     },
     "graphite": {  # «Графіт» — нейтральний сірий (як у версії 1.1)
         "title": "Графіт",
         "BG": "#0b0b0d", "SIDEBAR": "#0b0b0d", "SURFACE": "#141417", "SURFACE_2": "#1c1c20",
         "BORDER": "#1f1f24", "BORDER_STRONG": "#2c2c33", "TEXT": "#f2f2f4", "TEXT_2": "#a9a9b2",
-        "MUTED": "#74747e", "JUNK": "#4e4e57", "ACCENT": "#f2f2f4", "ACCENT_TEXT": "#0b0b0d",
+        "MUTED": "#74747e", "JUNK": "#4e4e57", "ACCENT": "#f2f2f4", "ACCENT_TEXT": "#0b0b0d", "ACCENT_2": "#8a8a96",
         "SELECT": "#222228", "GREEN": "#32d17c", "RED": "#ff5a52", "AMBER": "#f0b545",
     },
 }
@@ -75,6 +75,15 @@ MUTED = _P["MUTED"]           # підписи, підказки
 JUNK = _P["JUNK"]             # дешеві предмети без статистики
 SELECT = _P["SELECT"]         # вибраний рядок
 
+def _rgba(color, alpha):
+    c = QColor(color)
+    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {alpha})"
+
+
+GLASS = _rgba(SURFACE, 0.82)      # картки й таблиці: трохи прозорі, фон ледь проступає
+GLASS_2 = _rgba(SURFACE_2, 0.85)
+SIDEBAR_GLASS = _rgba(SIDEBAR, 0.55)
+
 # ---- кольори зі змістом
 GREEN = _P["GREEN"]           # ріст
 RED = _P["RED"]               # падіння
@@ -99,11 +108,12 @@ FONT_SCALE = 1.3 if IS_MAC else 1.0
 
 STYLESHEET = f"""
 QWidget {{ font-family: "{FONT_FAMILY}", "Segoe UI"; font-size: 10pt; color: {TEXT}; }}
-QMainWindow, QStackedWidget > QWidget {{ background: {BG}; }}
+QMainWindow {{ background: {BG}; }}
+QStackedWidget, QStackedWidget > QWidget {{ background: transparent; }}
 QToolTip {{ background: {SURFACE_2}; color: {TEXT}; border: 1px solid {BORDER_STRONG}; padding: 5px; }}
 
 /* ---- ліва панель */
-QFrame#Sidebar {{ background: {SIDEBAR}; border-right: 1px solid {BORDER}; }}
+QFrame#Sidebar {{ background: {SIDEBAR_GLASS}; border-right: 1px solid {BORDER}; }}
 QLabel#AppName {{ font-size: 12pt; font-weight: 600; }}
 QLabel#AppSub {{ color: {MUTED}; font-size: 8.5pt; }}
 QPushButton#NavButton {{
@@ -120,7 +130,7 @@ QLabel#PageTitle {{ font-size: 20pt; font-weight: 600; letter-spacing: -0.3px; }
 QLabel#PageSub {{ color: {MUTED}; }}
 
 /* ---- картки */
-QFrame#Card {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 14px; }}
+QFrame#Card {{ background: {GLASS}; border: 1px solid {BORDER}; border-radius: 14px; }}
 QLabel#CardCaption {{ color: {MUTED}; font-size: 9pt; }}
 QLabel#CardValue {{ font-size: 21pt; font-weight: 600; letter-spacing: -0.3px; }}
 QLabel#CardNote {{ color: {MUTED}; font-size: 9pt; }}
@@ -129,13 +139,13 @@ QLabel#Hint {{ color: {MUTED}; }}
 
 /* ---- таблиці */
 QTableView, QTableWidget {{
-    background: {SURFACE}; alternate-background-color: {SURFACE};
+    background: {GLASS}; alternate-background-color: transparent;
     border: 1px solid {BORDER}; border-radius: 14px; gridline-color: transparent;
     selection-background-color: {SELECT}; selection-color: {TEXT};
 }}
 QTableView::item {{ padding: 2px 8px; border-bottom: 1px solid {BORDER}; }}
 QHeaderView::section {{
-    background: {SURFACE}; color: {MUTED}; padding: 10px 8px; border: none;
+    background: transparent; color: {MUTED}; padding: 10px 8px; border: none;
     border-bottom: 1px solid {BORDER}; font-size: 9pt; font-weight: 400;
 }}
 QTableCornerButton::section {{ background: {SURFACE}; border: none; }}
@@ -169,7 +179,7 @@ QCheckBox {{ spacing: 8px; }}
 QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{ width: 0; border: none; }}
 
 QGroupBox {{
-    background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 8px;
+    background: {GLASS}; border: 1px solid {BORDER}; border-radius: 14px;
     margin-top: 16px; padding: 14px 12px 10px; font-weight: 600;
 }}
 QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 4px; color: {TEXT_2}; }}

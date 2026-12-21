@@ -203,6 +203,14 @@ class SettingsTab(QWidget):
         self.palette_combo.currentIndexChanged.connect(
             lambda: db.set_setting(theme.PALETTE_KEY, self.palette_combo.currentData()))
         f.addRow("Кольорова тема:", self.palette_combo)
+        from ui import background
+        self.background_combo = QComboBox()
+        for key, title in background.BACKGROUNDS.items():
+            self.background_combo.addItem(title, key)
+        self.background_combo.setCurrentIndex(max(self.background_combo.findData(background.chosen_background()), 0))
+        self.background_combo.currentIndexChanged.connect(
+            lambda: db.set_setting(background.BACKGROUND_KEY, self.background_combo.currentData()))
+        f.addRow("Задній фон:", self.background_combo)
         f.addRow(hint("Нова тема застосується після перезапуску програми."))
 
         for box in (box_theme, box_update, box_money, box_steam, box_filters, box_notify, box_history, box_data):
