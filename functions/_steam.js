@@ -249,6 +249,15 @@ export async function inventory(steamid, ctx, env = {}) {
   if (saved && now - saved.ts < 600) {                                   // свіже (до 10 хв) — віддаємо одразу
     return saved.items ? json({ steamid, items: saved.items, stickers: saved.stickers || {}, ts: saved.ts }) : json({ error: saved.error || "private" });
   }
+  // є збережений список і працює запасний шлях — віддаємо його одразу, а свіжий підтягуємо у фоні
+  if (saved?.items && relayReady(env)) {
+    if (!(await env.INV.get(`disp:${steamid}`))) {
+      const ok = await dispatch(env, steamid).catch(() => false);
+      if (ok) await env.INV.put(`disp:${steamid}`, "1", { expirationTtl: 120 });
+      else return json({ steamid, items: saved.items, stickers: saved.stickers || {}, ts: saved.ts, stale: true });
+    }
+    return json({ steamid, items: saved.items, stickers: saved.stickers || {}, ts: saved.ts, stale: true, pending: true });
+  }
   const fresh = await cached(`inventory/${steamid}`, 300, ctx, async () => {
     let res = await inventoryNew(steamid, relayReady(env) ? 1 : 4);
     if (res.error && res.error !== "private" && !relayReady(env)) {

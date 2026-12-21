@@ -62,7 +62,8 @@ const safeAvatar = u => (typeof u === "string" && /^https:\/\/([\w-]+\.)*steamst
 
 function syncText() {
   const s = store.get("steam_sync", null);
-  if (SYNC.busy || SYNC.waiting) return "Підтягую інвентар зі Steam…";
+  if ((SYNC.busy || SYNC.waiting) && !s?.ok) return "Підтягую інвентар зі Steam…";
+  if ((SYNC.busy || SYNC.waiting) && s?.ok) return `Показую інвентар з ${new Date(s.t * 1000).toLocaleTimeString("uk-UA", { hour: "2-digit", minute: "2-digit" })} · оновлюю у фоні…`;
   if (!s) return "Інвентар ще не завантажено";
   const t = new Date(s.t * 1000).toLocaleTimeString("uk-UA", { hour: "2-digit", minute: "2-digit" });
   return s.ok ? `Інвентар оновлено о ${t}` : `Steam не відповів о ${t}, спробую ще`;
@@ -603,7 +604,8 @@ function myNotice() {
   if (!SERVER) return "";
   if (!loggedIn()) return `<div class="note-bar">${STEAM_SVG.replace("<svg", '<svg width="20" height="20"')}<div class="grow" style="flex:1">Увійдіть через Steam — інвентар підтягнеться сам і оновлюватиметься щоразу, коли відкриваєте сайт.</div>${steamButton()}</div>`;
   const s = store.get("steam_sync", null);
-  if (SYNC.busy || SYNC.waiting) return `<div class="note-bar"><div class="spinner"></div>Підтягую інвентар зі Steam… ${SYNC.waiting ? "Steam зараз повільний, це може зайняти до хвилини." : ""}</div>`;
+  if ((SYNC.busy || SYNC.waiting) && s?.ok) return "";                          // список уже є — оновлюємо тихо, без банера
+  if (SYNC.busy || SYNC.waiting) return `<div class="note-bar"><div class="spinner"></div>Підтягую інвентар зі Steam… ${SYNC.waiting ? "Перший раз це займає до хвилини, далі — одразу." : ""}</div>`;
   if (s && !s.ok && s.error === "private") return `<div class="note-bar warn"><b>Інвентар прихований.</b>&nbsp;Відкрийте Steam → Профіль → Редагувати профіль → Приватність → «Інвентар: Публічний». Сайт перевірить ще раз сам.<div style="flex:1"></div><a class="btn sm" target="_blank" rel="noopener noreferrer" href="https://steamcommunity.com/my/edit/settings">Налаштування Steam ↗</a></div>`;
   if (s && !s.ok) return `<div class="note-bar warn">Steam зараз не відповідає. Показую збережений список, а інвентар підтягнеться сам, щойно Steam відповість.</div>`;
   return "";
