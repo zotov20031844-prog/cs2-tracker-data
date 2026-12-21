@@ -13,13 +13,21 @@ export function toast(text) {
 
 // ---------------------------------------------------------------- фото й назва
 
-export function photo(name, { size = "128fx96f", big = false, color } = {}) {
+export function photo(name, { size = "256fx192f", big = false, color } = {}) {
   const url = imageUrl(name, size);
   const glow = color || info(name).color;
-  const style = glow ? ` style="--glow:${glow}55"` : "";
-  const img = url ? `<img loading="lazy" decoding="async" alt="" src="${esc(url)}" onerror="this.onerror=null;this.src=this.src.replace(/\\/[0-9]+fx[0-9]+f$/,'')">` : "";
-  return `<div class="ph${big ? " big" : ""} capped"${style}>${img}</div>`;
+  const style = glow ? ` style="--glow:${glow}59;--glow-solid:${glow}"` : "";
+  const img = url ? `<img loading="lazy" decoding="async" alt="" src="${esc(url)}">` : "";
+  return `<div class="ph${big ? " big" : ""}"${style}>${img}</div>`;
 }
+// Якщо фото потрібного розміру немає — пробуємо оригінал (без вбудованих обробників, щоб працював захист CSP).
+document.addEventListener("error", e => {
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement) || img.dataset.retry) return;
+  img.dataset.retry = "1";
+  const next = img.src.replace(/\/[0-9]+fx[0-9]+f$/, "");
+  if (next !== img.src) img.src = next; else img.remove();
+}, true);
 
 export function nameCell(name, withPhoto = true) {
   const i = info(name);
@@ -161,7 +169,7 @@ export function autocomplete(input, onPick, { limit = 12 } = {}) {
 
 export function modal(html, onReady) {
   const bg = document.createElement("div"); bg.className = "modal-bg";
-  bg.innerHTML = `<div class="card modal capped">${html}</div>`;
+  bg.innerHTML = `<div class="card modal" role="dialog" aria-modal="true">${html}</div>`;
   document.body.append(bg);
   const close = () => bg.remove();
   bg.addEventListener("mousedown", e => { if (e.target === bg) close(); });
@@ -174,124 +182,13 @@ export function modal(html, onReady) {
 
 // ---------------------------------------------------------------- сніг
 
-const SNOW = { mode: localStorage.getItem("snow") || "light" };
-export function snowMode() { return SNOW.mode; }
-export function setSnow(mode) { SNOW.mode = mode; localStorage.setItem("snow", mode); startSnow(); }
+// Сніг прибрано з дизайну.
+export const snowMode = () => "off";
+export const setSnow = () => {};
+export const startSnow = () => {};
+export const capAll = () => {};
 
-let raf = 0;
-export function startSnow() {
-  const canvas = $("#snow"), g = canvas.getContext("2d");
-  cancelAnimationFrame(raf);
-  document.body.classList.toggle("no-snow", SNOW.mode === "off");
-  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (SNOW.mode === "off") { g.clearRect(0, 0, canvas.width, canvas.height); return; }
-  const layers = [[1.1, 22, .5], [1.7, 38, .68], [2.6, 60, .8]];
-  let W, H, flakes = [];
-  const resize = () => {
-    const dpr = Math.min(devicePixelRatio || 1, 2);
-    W = innerWidth; H = innerHeight; canvas.width = W * dpr; canvas.height = H * dpr;
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const count = Math.round((SNOW.mode === "heavy" ? 170 : 75) * Math.min(1.4, W * H / (1600 * 900)));
-    flakes = Array.from({ length: count }, () => {
-      const layer = Math.random() < .55 ? 0 : Math.random() < .7 ? 1 : 2;
-      return { x: Math.random() * W, y: Math.random() * H, layer, speed: layers[layer][1] * (.75 + Math.random() * .5),
-        sway: 6 + Math.random() * 18, phase: Math.random() * 6.28, a: layers[layer][2] * (.7 + Math.random() * .3) };
-    });
-  };
-  resize();
-  window.onresize = resize;
-  const sprites = layers.map(([r]) => {
-    const c = document.createElement("canvas"), s = Math.ceil(r * 2 + 4); c.width = c.height = s * 2;
-    const x = c.getContext("2d"), grad = x.createRadialGradient(s, s, 0, s, s, (r + 1) * 2);
-    grad.addColorStop(0, "rgba(255,255,255,1)"); grad.addColorStop(.5, "rgba(240,245,255,.8)"); grad.addColorStop(1, "rgba(230,238,255,0)");
-    x.fillStyle = grad; x.beginPath(); x.arc(s, s, (r + 1) * 2, 0, 7); x.fill();
-    return [c, s];
-  });
-  let last = performance.now(), t = 0;
-  const frame = now => {
-    raf = requestAnimationFrame(frame);
-    const dt = Math.min((now - last) / 1000, .05); last = now;
-    if (document.hidden) return;
-    t += dt;
-    const wind = 8 * Math.sin(t * .13) + 4 * Math.sin(t * .41);
-    g.clearRect(0, 0, W, H);
-    for (const f of flakes) {
-      f.y += f.speed * dt * (reduce ? .3 : 1); f.phase += dt * (.8 + f.layer * .25); f.x += wind * (.5 + f.layer * .4) * dt;
-      if (f.y > H + 8) { f.y = -8; f.x = Math.random() * W; }
-      if (f.x < -20) f.x += W + 40; else if (f.x > W + 20) f.x -= W + 40;
-      const [img, s] = sprites[f.layer];
-      g.globalAlpha = f.a;
-      g.drawImage(img, f.x + Math.sin(f.phase) * f.sway - s / 2, f.y - s / 2, s, s);
-    }
-    g.globalAlpha = 1;
-  };
-  raf = requestAnimationFrame(frame);
-}
-
-// ---------------------------------------------------------------- снігові шапки
-
-function capPath(width, thick, seed, drips) {
-  let s = seed >>> 0;
-  const rnd = () => ((s = Math.imul(s ^ (s >>> 15), 2246822507) + 0x9e3779b9 >>> 0) / 4294967296);
-  const y = thick * 1.2, n = Math.max(4, Math.floor(width / 9));
-  const top = [], bottom = [];
-  const phase = rnd() * 6.28;
-  const dripAt = new Set();
-  if (drips && n > 6) for (let k = 0; k < Math.max(1, Math.floor(n / 14)); k++) dripAt.add(2 + Math.floor(rnd() * (n - 3)));
-  for (let i = 0; i <= n; i++) {
-    const t = i / n, taper = Math.pow(Math.sin(Math.PI * t), .6);
-    top.push([width * t, y - (.6 + .3 * Math.sin(t * 7 + phase) + .1 * rnd()) * thick * .7 * taper]);
-  }
-  for (let i = n; i >= 0; i--) {
-    const t = i / n, taper = Math.pow(Math.sin(Math.PI * t), .6);
-    let depth = (.45 + .35 * Math.sin(t * 13 + phase * 1.7) + .2 * rnd()) * thick * .6;
-    if (dripAt.has(i)) depth += thick * (1 + rnd() * .7);
-    else if (dripAt.has(i - 1) || dripAt.has(i + 1)) depth += thick * .35;
-    bottom.push([width * t, y + depth * taper]);
-  }
-  const smooth = pts => {
-    let d = ` L${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
-    for (let i = 0; i < pts.length - 1; i++) {
-      const [ax, ay] = pts[i], [bx, by] = pts[i + 1];
-      d += ` Q${ax.toFixed(1)} ${ay.toFixed(1)} ${((ax + bx) / 2).toFixed(1)} ${((ay + by) / 2).toFixed(1)}`;
-    }
-    return d + ` L${pts[pts.length - 1][0].toFixed(1)} ${pts[pts.length - 1][1].toFixed(1)}`;
-  };
-  return `M0 ${y}` + smooth(top) + ` L${width} ${y}` + smooth(bottom) + " Z";
-}
-
-const capObserver = new ResizeObserver(entries => { for (const e of entries) drawCap(e.target); });
-function drawCap(el) {
-  const small = el.classList.contains("ph");
-  const inset = small ? 4 : 8;
-  const w = Math.round(el.clientWidth) - inset * 2;
-  if (w < 30) return;
-  if (el._capW && Math.abs(el._capW - w) < 6) return;
-  el._capW = w;
-  const thick = small ? Math.max(3, Math.min(6, el.clientHeight * .07)) : 8;
-  const seed = (el.dataset.seed ||= String(Math.floor(Math.random() * 1e9)));
-  const h = thick * 3.4;
-  let svg = el.querySelector(":scope > .cap-svg");
-  if (!svg) { svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("class", "cap-svg"); el.prepend(svg); }
-  svg.style.left = inset + "px"; svg.style.width = w + "px"; svg.style.height = h + "px"; svg.style.top = -thick * 1.2 + 1 + "px";
-  svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-  const d = capPath(w, thick, +seed, w > 90);
-  svg.innerHTML = `<defs><linearGradient id="cg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset=".55" stop-color="#f0f4ff" stop-opacity=".96"/><stop offset="1" stop-color="#c8d4f5" stop-opacity=".9"/></linearGradient></defs>` +
-    `<path d="${d}" fill="rgba(0,0,20,.25)" transform="translate(0 1.6)"/><path d="${d}" fill="url(#cg)"/>`;
-}
-export function capAll(root = document) {
-  for (const el of root.querySelectorAll(".card, .capped")) {
-    if (el._capObs) continue;
-    el._capObs = true; capObserver.observe(el);
-  }
-}
-
-// ---------------------------------------------------------------- таблиця з сортуванням і «показати ще»
-
-/**
- * cols: [{key, title, l?:bool, sort?:(row)=>значення, html:(row)=>рядок}]
- */
-export function sortableTable(host, rows, cols, { pageSize = 100, sortKey, desc = true, onRow, rowHref } = {}) {
+export function sortableTable(host, rows, cols, { pageSize = 100, sortKey, desc = true, onRow, rowHref, onSort } = {}) {
   let shown = pageSize, key = sortKey, dir = desc ? -1 : 1;
   const render = () => {
     const col = cols.find(c => c.key === key);
@@ -310,7 +207,7 @@ export function sortableTable(host, rows, cols, { pageSize = 100, sortKey, desc 
       (!list.length ? `<div class="empty"><b>Нічого не знайдено</b>Змініть пошук або фільтри.</div>` : "");
     $$("th.sort", host).forEach(th => th.addEventListener("click", () => {
       if (key === th.dataset.k) dir = -dir; else { key = th.dataset.k; dir = -1; }
-      render();
+      render(); onSort?.(key, dir < 0);
     }));
     $(".more button", host)?.addEventListener("click", () => { shown += pageSize; render(); });
     $$("tbody tr", host).forEach(tr => tr.addEventListener("click", e => {
@@ -318,10 +215,9 @@ export function sortableTable(host, rows, cols, { pageSize = 100, sortKey, desc 
       const r = rows[+tr.dataset.i];
       if (onRow) onRow(r, e); else if (rowHref) location.hash = rowHref(r);
     }));
-    capAll(host);
   };
   render();
-  return { render, setRows(r) { rows = r; shown = pageSize; render(); } };
+  return { render, setRows(r) { rows = r; shown = pageSize; render(); }, setSort(k, d = true) { key = k; dir = d ? -1 : 1; shown = pageSize; render(); } };
 }
 
 export const wearShort = w => WEAR_SHORT[w] || "";

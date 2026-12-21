@@ -1,13 +1,12 @@
 // CS2 Tracker — сайт. Сторінки: Ринок, Топ рухів, Скін, Мої скіни, Бажане, Кейси, Порівняння, Калькулятори, Угоди.
 import {
-  S, loadAll, info, splitName, imageUrl, history, seriesPoints, wearVariants, kindVariants, loadShard, shardOf,
+  S, loadAll, info, splitName, history, seriesPoints, wearVariants, kindVariants, loadShard, shardOf,
   MARKET_TITLES, MARKET_KIND, MARKET_LINKS, WEARS, WEAR_UA, WEAR_SHORT, WEAR_FLOATS, RARITY_UA, TYPE_UA,
   CUR, loadRate, money, pct, cls, store,
 } from "./data.js";
 import { DEFAULT_FEES, sellOptions, dealVerdict, tradeup, nextRarity, RARITY_ORDER, fifoPnl, watchStatus } from "./calc.js";
 import {
-  esc, $, $$, itemHref, toast, photo, nameCell, chg, spark, lineChart, autocomplete, modal, startSnow, setSnow, snowMode,
-  capAll, sortableTable,
+  esc, $, $$, itemHref, toast, photo, nameCell, chg, spark, lineChart, autocomplete, modal, sortableTable,
 } from "./ui.js";
 
 const app = $("#app");
@@ -16,11 +15,11 @@ const accent = () => getComputedStyle(document.body).getPropertyValue("--accent"
 const SERIES_COLORS = { ref: "#ff7a1a", skinport: "#6ea8ff", csgomarket: "#c084fc", csfloat: "#3ddc97" };
 const SERIES_TITLES = { ref: "Ринкова ціна", skinport: "Skinport", csgomarket: "Market.CSGO", csfloat: "CSFloat" };
 
+
 // ================================================================== запуск (init() викликається в кінці файлу)
 
 async function init() {
   setupSidebar();
-  startSnow();
   try {
     await loadAll(t => ($("#loader-text").textContent = t));
   } catch (e) {
@@ -30,76 +29,73 @@ async function init() {
   }
   loadRate();
   const d = new Date(S.ts * 1000);
-  $("#status").innerHTML = `<span class="live"></span><div>Ціни оновлено<br><b>${d.toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</b><br>${S.rows.length.toLocaleString("uk-UA")} предметів</div>`;
+  $("#status").innerHTML = `<span class="live"></span><div>Ціни оновлено <b>${d.toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</b><br>${S.rows.length.toLocaleString("uk-UA")} предметів · 11 маркетів</div>`;
   addEventListener("hashchange", route);
   route();
   checkWatch();
+  steamSync();          // інвентар підтягується сам при кожному відкритті сайту
 }
 
 // ================================================================== вхід через Steam (OpenID)
 // Сайт відправляє на офіційну сторінку входу Steam. Пароль бачить лише Steam, нам повертається тільки SteamID.
 const STEAM_SVG = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-9.96 9.04l5.35 2.21a2.83 2.83 0 0 1 1.6-.49l2.39-3.46v-.05a3.78 3.78 0 1 1 3.78 3.78h-.09l-3.4 2.43v.13a2.84 2.84 0 0 1-5.62.56L2.3 14.6A10 10 0 1 0 12 2zm-4.72 15.18-1.23-.5a2.13 2.13 0 1 0 1.17-2.9l1.27.52a1.57 1.57 0 1 1-1.2 2.9zm9.73-7.86a2.52 2.52 0 1 0-2.52 2.52 2.52 2.52 0 0 0 2.52-2.52zm-4.4 0a1.89 1.89 0 1 1 1.88 1.89 1.89 1.89 0 0 1-1.88-1.89z"/></svg>`;
 
-function steamLoginUrl() {
-  const back = location.origin + location.pathname;
-  const p = new URLSearchParams({
-    "openid.ns": "http://specs.openid.net/auth/2.0", "openid.mode": "checkid_setup",
-    "openid.return_to": back + "?login=steam", "openid.realm": location.origin + "/",
-    "openid.identity": "http://specs.openid.net/auth/2.0/identifier_select",
-    "openid.claimed_id": "http://specs.openid.net/auth/2.0/identifier_select",
-  });
-  return "https://steamcommunity.com/openid/login?" + p;
-}
-function steamLoginReturn() {
-  const q = new URLSearchParams(location.search);
-  if (q.get("login") !== "steam") return;
-  const id = (q.get("openid.claimed_id") || "").match(/\/openid\/id\/(\d{17})$/);
-  history.replaceState(null, "", location.pathname + (q.get("data") ? "?data=" + q.get("data") : "") + "#/my");
-  if (id && q.get("openid.mode") === "id_res") { store.set("steam_login", id[1]); store.set("steam_id", "https://steamcommunity.com/profiles/" + id[1]); toast("Ви ввійшли через Steam"); }
-  else toast("Вхід через Steam скасовано");
-}
-// На Cloudflare є свій сервер (/auth, /api) — вхід перевіряється і інвентар вантажиться сам.
+// Сайт на Cloudflare має свій сервер (/auth, /api): вхід перевіряється там, інвентар вантажиться сам.
 const SERVER = new URLSearchParams(location.search).has("server") ||
   !(location.hostname.endsWith("github.io") || ["localhost", "127.0.0.1", ""].includes(location.hostname));
-const loginHref = () => (SERVER ? "/auth/steam" : steamLoginUrl());
-export const steamButton = (text = "Увійти через Steam") => `<a class="btn steam" href="${loginHref()}">${STEAM_SVG}<span>${text}</span></a>`;
+const steamButton = (text = "Увійти через Steam") => `<a class="btn steam" href="/auth/steam">${STEAM_SVG}<span>${text}</span></a>`;
+const loggedIn = () => store.get("steam_login", null);
+
 async function steamProfile(id) {
   const cachedP = store.get("steam_profile", null);
   if (cachedP && cachedP.steamid === id && Date.now() / 1000 - (cachedP.t || 0) < 6 * 3600) return cachedP;
   if (!SERVER) return { steamid: id, name: "Steam " + id.slice(-5) };
   try {
     const p = await (await fetch(`/api/profile/${id}`)).json();
-    if (p && p.name) { const v = { ...p, t: Date.now() / 1000 }; store.set("steam_profile", v); return v; }
+    if (p && p.name) { const v = { steamid: id, name: String(p.name).slice(0, 64), avatar: p.avatar, avatarSmall: p.avatarSmall, t: Date.now() / 1000 }; store.set("steam_profile", v); return v; }
   } catch { /* лишаємо без ніка */ }
   return cachedP && cachedP.steamid === id ? cachedP : { steamid: id, name: "Гравець Steam" };
+}
+// аватарка лише з серверів Steam
+const safeAvatar = u => (typeof u === "string" && /^https:\/\/avatars\.(cloudflare|akamai|fastly)\.steamstatic\.com\/[\w./-]+$/.test(u) ? u : "");
+
+function syncText() {
+  const s = store.get("steam_sync", null);
+  if (SYNC.busy) return "Підтягую інвентар зі Steam…";
+  if (!s) return "Інвентар ще не завантажено";
+  const t = new Date(s.t * 1000).toLocaleTimeString("uk-UA", { hour: "2-digit", minute: "2-digit" });
+  return s.ok ? `Інвентар оновлено о ${t}` : `Steam не відповів о ${t}, спробую ще`;
 }
 
 async function renderSteamBox() {
   const box = $("#userchip");
-  const id = store.get("steam_login", null);
+  const id = loggedIn();
   if (!id) { box.innerHTML = steamButton(); return; }
   const draw = p => {
-    box.innerHTML = `<div class="user-chip" id="uchip">${p.avatarSmall || p.avatar ? `<img src="${esc(p.avatarSmall || p.avatar)}" alt="">` : `<span class="ava"></span>`}
-      <span class="nick">${esc(p.name)}</span><span class="chev">▾</span>
-      <div class="user-menu"><div class="who">Ви ввійшли через Steam</div>
+    const s = store.get("steam_sync", null);
+    const av = safeAvatar(p.avatarSmall || p.avatar);
+    box.innerHTML = `<div class="user-chip" id="uchip" title="${esc(syncText())}">${av ? `<img src="${esc(av)}" alt="" referrerpolicy="no-referrer">` : `<span class="ava"></span>`}
+      <span class="nick">${esc(p.name)}</span><span class="sync ${SYNC.busy ? "busy" : s && !s.ok ? "err" : ""}"></span><span class="chev">▾</span>
+      <div class="user-menu"><div class="who">Ви ввійшли через Steam<br>${esc(syncText())}</div>
         <a href="#/my">${STEAM_SVG.replace("<svg", '<svg width="16" height="16"')} Мої скіни</a>
-        <a id="um-sync">⟳ Оновити інвентар</a>
-        <a href="https://steamcommunity.com/profiles/${id}" target="_blank" rel="noopener">↗ Профіль у Steam</a>
+        <a href="https://steamcommunity.com/profiles/${id}" target="_blank" rel="noopener noreferrer">↗ Профіль у Steam</a>
         <a class="out" id="um-out">⎋ Вийти</a></div></div>`;
     const chip = $("#uchip");
     chip.onclick = e => { if (!e.target.closest(".user-menu")) chip.classList.toggle("open"); };
-    document.addEventListener("click", e => { if (!e.target.closest("#uchip")) chip.classList.remove("open"); });
-    $("#um-sync").onclick = () => { chip.classList.remove("open"); steamImport(); };
-    $("#um-out").onclick = () => { store.set("steam_login", null); store.set("steam_profile", null); renderSteamBox(); route(); };
+    $("#um-out").onclick = () => {
+      if (SERVER) fetch("/auth/logout", { method: "POST" }).catch(() => {});
+      store.set("steam_login", null); store.set("steam_profile", null); store.set("steam_sync", null);
+      store.set("my", store.get("my", []).filter(x => x.source !== "steam"));
+      renderSteamBox(); route();
+    };
   };
   const quick = store.get("steam_profile", null);
   draw(quick && quick.steamid === id ? quick : { steamid: id, name: "Steam…" });
   draw(await steamProfile(id));
 }
+document.addEventListener("click", e => { if (!e.target.closest("#uchip")) $("#uchip")?.classList.remove("open"); });
 
 function setupSidebar() {
-  document.body.dataset.bg = new URLSearchParams(location.search).get("bg") || localStorage.getItem("bg") || "tactical";
-  steamLoginReturn();
   renderSteamBox();
   $$("#currency-seg button").forEach(b => {
     b.classList.toggle("on", b.dataset.cur === CUR.code);
@@ -109,93 +105,179 @@ function setupSidebar() {
       route();
     };
   });
-  $$("#snow-seg button").forEach(b => {
-    b.classList.toggle("on", b.dataset.snow === snowMode());
-    b.onclick = () => { setSnow(b.dataset.snow); $$("#snow-seg button").forEach(x => x.classList.toggle("on", x === b)); };
-  });
 }
 
 function pageLogin(id) {
-  if (/^\d{17}$/.test(id)) {
-    store.set("steam_login", id); store.set("steam_id", "https://steamcommunity.com/profiles/" + id);
-    store.set("steam_profile", null);
-    renderSteamBox(); toast("Ви ввійшли через Steam");
-    location.replace("#/my");
-    steamImport();
+  location.replace("#/my");
+  if (!/^\d{17}$/.test(id)) return;
+  if (loggedIn() !== id) {
+    store.set("my", store.get("my", []).filter(x => x.source !== "steam"));
+    store.set("steam_sync", null);
+  }
+  store.set("steam_login", id); store.set("steam_profile", null);
+  renderSteamBox(); toast("Ви ввійшли через Steam");
+  steamSync(true);
+}
+
+// ---------------------------------------------------------------- автоматичне підтягування інвентаря
+
+const SYNC = { busy: false, timer: null, tries: 0 };
+async function steamSync(force = false) {
+  const id = loggedIn();
+  if (!id || !SERVER || SYNC.busy) return;
+  const last = store.get("steam_sync", null);
+  if (!force && last?.ok && Date.now() / 1000 - last.t < 600) return;      // частіше ніж раз на 10 хв не треба
+  SYNC.busy = true; renderSteamBox(); refreshMy();
+  let res = null;
+  try {
+    const r = await fetch(`/api/inventory/${id}`, { headers: { accept: "application/json" } });
+    res = await r.json();
+  } catch { res = { error: "network" }; }
+  SYNC.busy = false;
+  if (res?.error === "auth") {                 // сесія закінчилась або вхід був на іншому пристрої — треба увійти знову
+    store.set("steam_login", null); store.set("steam_sync", null);
+    renderSteamBox(); refreshMy();
+    toast("Увійдіть через Steam ще раз, щоб підтягнути інвентар");
     return;
   }
-  location.replace("#/my");
+  if (res && res.items && typeof res.items === "object") {
+    const m = mergeInventory(res.items);
+    store.set("steam_sync", { t: Math.floor(Date.now() / 1000), ok: true, count: m.total, stale: !!res.stale });
+    SYNC.tries = 0;
+    if (m.added && !force) toast(`Нові предмети в інвентарі: ${m.added}`);
+  } else {
+    store.set("steam_sync", { t: Math.floor(Date.now() / 1000), ok: false, error: res?.error === "private" ? "private" : "busy" });
+    if (res?.error !== "private" && SYNC.tries < 6) {                          // тихо пробуємо ще: 30 с, 1 хв, 2 хв…
+      clearTimeout(SYNC.timer);
+      SYNC.timer = setTimeout(() => steamSync(true), 30000 * 2 ** SYNC.tries++);
+    }
+  }
+  renderSteamBox(); refreshMy();
 }
+function refreshMy() { if (location.hash.startsWith("#/my")) route(); }
+
+function mergeInventory(counts) {
+  const my = store.get("my", []);
+  const now = Date.now() / 1000;
+  let added = 0;
+  const names = new Set(Object.keys(counts).filter(n => S.byName.has(n)));
+  for (const n of names) {
+    const q = Math.max(1, Math.min(10000, parseInt(counts[n]) || 1));
+    const ex = my.find(x => x.name === n);
+    if (ex) { if (ex.source === "steam") ex.qty = q; }
+    else { my.push({ name: n, qty: q, buy: null, added: now, addPrice: S.byName.get(n)?.ref ?? null, source: "steam" }); added++; }
+  }
+  const kept = my.filter(x => x.source !== "steam" || names.has(x.name));   // продані предмети прибираємо
+  store.set("my", kept);
+  return { total: names.size, added, removed: my.length - kept.length };
+}
+
+// ================================================================== маршрути
 
 const PAGES = { login: pageLogin, market: pageMarket, movers: pageMovers, item: pageItem, my: pageMy, watch: pageWatch,
   cases: pageCases, compare: pageCompare, tools: pageTools, deals: pageDeals };
 
 function route() {
   const lq = location.hash.match(/[?&]login=(\w+)/);
-  if (lq) { toast(lq[1] === "cancel" ? "Вхід через Steam скасовано" : "Не вдалося перевірити вхід через Steam"); history.replaceState(null, "", location.pathname + location.search + "#/my"); }
+  if (lq) { toast(lq[1] === "cancel" ? "Вхід через Steam скасовано" : "Не вдалося перевірити вхід через Steam"); window.history.replaceState(null, "", location.pathname + location.search + "#/my"); }
   const [, page = "market", ...rest] = location.hash.split("?")[0].split("/");
   const fn = PAGES[page] || pageMarket;
   $$("#nav a").forEach(a => a.classList.toggle("on", a.dataset.page === (PAGES[page] ? page : "market")));
+  const keepScroll = ROUTE.last === location.hash;
+  ROUTE.last = location.hash;
   app.innerHTML = "";
-  fn(decodeURIComponent(rest.join("/")));
-  if (page !== "item") scrollTo(0, 0);
-  capAll(app);
+  let arg = "";
+  try { arg = decodeURIComponent(rest.join("/")); } catch { arg = ""; }
+  fn(arg);
+  if (page !== "item" && !keepScroll) scrollTo(0, 0);
 }
+const ROUTE = { last: null };
 
 const head = (title, sub = "", right = "") =>
-  `<div class="page-head"><h1>${title}</h1><div class="sub">${sub}</div><div class="grow"></div>${right}</div>`;
-const foot = () => `<footer class="foot">Ціни з 11 маркетів оновлюються щогодини безкоштовним збирачем на GitHub. Це не фінансова порада.</footer>`;
+  `<div class="page-head"><div class="ttl"><h1>${title}</h1>${sub ? `<div class="sub">${sub}</div>` : ""}</div><div class="grow"></div>${right ? `<div class="tools">${right}</div>` : ""}</div>`;
+const foot = () => `<footer class="foot">Ціни з 11 маркетів оновлюються щогодини. Це не фінансова порада.</footer>`;
 const priceCell = (v, m) => `<div class="pricecell"><b>${money(v)}</b><small>${m ? esc(MARKET_TITLES[m] || m) : ""}</small></div>`;
 const marketsCount = r => r.p.filter(Boolean).length;
+const kpi = (cap, val, note, c = "") => `<div class="card kpi"><div class="cap">${cap}</div><div class="val ${c}">${val}</div><div class="note">${note}</div></div>`;
+const select = (id, opts, value) => `<select class="input" id="${id}">${opts.map(([k, t]) => `<option value="${esc(k)}" ${k === value ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
 
-// За якою ціною рахувати «Мої скіни»
+// ---------------------------------------------------------------- за якою ціною рахувати
+// buy:<market> — скільки коштує купити там; sell:<market> — скільки отримаєте на руки, якщо продасте там.
+const fees = () => ({ ...DEFAULT_FEES, ...store.get("fees", {}) });
+const orderOf = (r, m) => { const k = S.orderMarkets.indexOf(m); return k >= 0 ? r.o[k] : null; };
 function valueSources() {
-  return [["ref", "Ринкова ціна (медіана)"], ["best", "Найдешевше купити"], ["sell", "Продати одразу (ордер)"],
-    ...S.markets.map(m => [m, MARKET_TITLES[m] || m])];
+  const sellable = S.markets.filter(m => !["csmoney", "lootfarm"].includes(m));
+  return [
+    { label: "Загальне", opts: [["ref", "Ринкова ціна (медіана 6 маркетів)"], ["best", "Найдешевша пропозиція"], ["sell", "Продати одразу — найкращий ордер"]] },
+    { label: "Продати (отримаєте на руки)", opts: sellable.map(m => [`sell:${m}`, `Продати на ${MARKET_TITLES[m]}`]) },
+    { label: "Купити (ціна на маркеті)", opts: S.markets.map(m => [`buy:${m}`, `Купити на ${MARKET_TITLES[m]}`]) },
+  ];
+}
+function srcTitle(src) { for (const g of valueSources()) for (const [k, t] of g.opts) if (k === src) return t; return "Ринкова ціна"; }
+function sellNet(r, m) {
+  const f = fees()[m] ?? .05;
+  const order = orderOf(r, m);
+  if (order) return Math.round(order * (1 - f) * 100) / 100;                       // одразу в ордер на купівлю
+  const list = r.p[S.markets.indexOf(m)];
+  return list ? Math.round((list - .01) * (1 - f) * 100) / 100 : null;            // виставити трохи дешевше за найдешевшого
 }
 function valueOf(r, src) {
   if (!r) return null;
   if (src === "ref") return r.ref ?? r.best;
   if (src === "best") return r.best ?? r.ref;
   if (src === "sell") return r.sell;
-  const i = S.markets.indexOf(src);
+  const [kind, m] = String(src).split(":");
+  if (kind === "sell") return sellNet(r, m);
+  const i = S.markets.indexOf(m);
   return i >= 0 ? r.p[i] : r.ref;
 }
+const srcSelect = (id, value) => `<select class="input" id="${id}">${valueSources().map(g => `<optgroup label="${esc(g.label)}">${g.opts.map(([k, t]) => `<option value="${esc(k)}" ${k === value ? "selected" : ""}>${esc(t)}</option>`).join("")}</optgroup>`).join("")}</select>`;
 
 // ================================================================== Ринок
+
+const SORTS = [
+  ["best:desc", "Ціна: від дорогих до дешевих"], ["best:asc", "Ціна: від дешевих до дорогих"],
+  ["c24:desc", "Найбільше виросли за 24 год"], ["c24:asc", "Найбільше впали за 24 год"],
+  ["c7:desc", "Найбільше виросли за 7 днів"], ["c7:asc", "Найбільше впали за 7 днів"],
+  ["name:asc", "За назвою (А–Я)"],
+];
 
 function pageMarket() {
   const types = [...new Set(S.tables.types || [])];
   const rarities = [...new Set((S.tables.rarities || []).map(r => r.split("|")[0]))];
-  app.innerHTML = head("Ринок", `${S.rows.length.toLocaleString("uk-UA")} предметів · найдешевше купити й найдорожче продати на 11 маркетах`) + `
-    <div class="card"><div class="row">
+  const st = store.get("market_filters", {});
+  const sort = SORTS.some(s => s[0] === st.sort) ? st.sort : "best:desc";
+  app.innerHTML = head("Ринок", `${S.rows.length.toLocaleString("uk-UA")} предметів · найдешевше купити й найдорожче продати на 11 маркетах`,
+    `<label class="row" style="gap:8px"><span class="muted">Сортувати</span>${select("sort", SORTS, sort)}</label>`) + `
+    <div class="card"><div class="filters">
       <input class="input search" id="q" placeholder="Пошук: AK-47 Redline, Butterfly, Kilowatt…" autocomplete="off">
       <select class="input" id="type"><option value="">Усі типи</option>${types.map(t => `<option value="${esc(t)}">${esc(TYPE_UA[t] || t)}</option>`).join("")}</select>
       <select class="input" id="rar"><option value="">Будь-яка рідкість</option>${rarities.map(r => `<option value="${esc(r)}">${esc(RARITY_UA[r] || r)}</option>`).join("")}</select>
       <select class="input" id="wear"><option value="">Будь-яка якість</option>${WEARS.map(w => `<option value="${w}">${WEAR_UA[w]}</option>`).join("")}</select>
-      <input class="input" id="pmin" type="number" min="0" step="0.5" placeholder="Ціна від" style="width:110px">
-      <input class="input" id="pmax" type="number" min="0" step="0.5" placeholder="до" style="width:90px">
+      <input class="input" id="pmin" type="number" min="0" step="0.5" placeholder="Ціна від, $">
+      <input class="input" id="pmax" type="number" min="0" step="0.5" placeholder="до, $">
       <label class="chk"><input type="checkbox" id="liq" checked> лише ліквідні</label>
     </div></div>
-    <div class="card mt" style="padding:6px 6px 0" id="tbl"></div>` + foot();
-  const st = store.get("market_filters", {});
+    <div class="card flush mt" id="tbl"></div>` + foot();
   for (const id of ["q", "type", "rar", "wear", "pmin", "pmax"]) if (st[id] != null) $("#" + id).value = st[id];
   if (st.liq === false) $("#liq").checked = false;
   const cols = [
     { key: "name", title: "Скін", l: true, sort: r => r.n, html: r => nameCell(r.n) },
-    { key: "best", title: "Купити від", sort: r => r.best, html: r => priceCell(r.best, r.bestM) },
+    { key: "best", title: "Купити від", sort: r => r.best ?? r.ref, html: r => priceCell(r.best, r.bestM) },
     { key: "sell", title: "Продати одразу", sort: r => r.sell, html: r => priceCell(r.sell, r.sellM) },
     { key: "c24", title: "24 год", sort: r => r.c24, html: r => chg(r.c24) },
     { key: "c7", title: "7 днів", sort: r => r.c7, html: r => chg(r.c7) },
     { key: "c30", title: "30 днів", sort: r => r.c30, html: r => chg(r.c30) },
     { key: "spark", title: "Тренд", html: r => spark(r.sp) },
-    { key: "mk", title: "Маркетів", sort: marketsCount, html: r => `<span class="muted">${marketsCount(r)}</span>` },
   ];
-  const table = sortableTable($("#tbl"), [], cols, { sortKey: "best", rowHref: r => itemHref(r.n) });
+  const [sk, sd] = sort.split(":");
+  const table = sortableTable($("#tbl"), [], cols, { sortKey: sk, desc: sd === "desc", rowHref: r => itemHref(r.n) });
+  const save = extra => store.set("market_filters", { ...store.get("market_filters", {}), ...extra });
+  $("#sort").onchange = () => { const [k, d] = $("#sort").value.split(":"); save({ sort: $("#sort").value }); table.setSort(k, d === "desc"); };
   const apply = () => {
     const f = { q: $("#q").value.trim().toLowerCase(), type: $("#type").value, rar: $("#rar").value, wear: $("#wear").value,
       pmin: parseFloat($("#pmin").value), pmax: parseFloat($("#pmax").value), liq: $("#liq").checked };
-    store.set("market_filters", { ...f, q: $("#q").value });
+    save({ ...f, q: $("#q").value });
     const words = f.q.split(/\s+/).filter(Boolean);
     const out = [];
     for (const r of S.rows) {
@@ -224,21 +306,19 @@ function pageMarket() {
 // ================================================================== Топ рухів
 
 function pageMovers() {
-  const st = store.get("movers", { period: "c24", min: 1 });
-  app.innerHTML = head("Топ рухів", "Лише ліквідні предмети (є на 5+ маркетах і регулярно продаються), щоб не було фейкових стрибків",
-    `<div class="seg" id="per"><button data-p="c24">24 год</button><button data-p="c7">7 днів</button><button data-p="c30">30 днів</button></div>
-     <input class="input" id="min" type="number" min="0" step="0.5" style="width:120px" title="Мінімальна ціна, $" placeholder="Від $">`) +
-    `<div class="grid two"><div class="card" style="padding:6px 6px 0"><h3 style="padding:12px 14px 0">Найбільше виросли</h3><div id="up"></div></div>
-     <div class="card" style="padding:6px 6px 0"><h3 style="padding:12px 14px 0">Найбільше впали</h3><div id="down"></div></div></div>
-     <p class="hint mt">Зміни за 7 і 30 днів поки рахуються з медіан продажів Skinport (продажів ≥ 5). Коли наш збирач накопичить власну історію, вони рахуватимуться з неї.</p>` + foot();
-  $("#min").value = st.min;
+  const st = store.get("movers", { period: "c24" });
+  const MIN_PRICE = 1;     // дешевші за $1 дають випадкові стрибки
+  app.innerHTML = head("Топ рухів", "Лише ліквідні скіни від $1, які є на 5+ маркетах і регулярно продаються",
+    `<div class="seg" id="per"><button data-p="c24">24 год</button><button data-p="c7">7 днів</button><button data-p="c30">30 днів</button></div>`) +
+    `<div class="grid two"><div class="card flush"><h3>Найбільше виросли</h3><div id="up"></div></div>
+     <div class="card flush"><h3>Найбільше впали</h3><div id="down"></div></div></div>` + foot();
   const draw = () => {
     const key = st.period;
     $$("#per button").forEach(b => b.classList.toggle("on", b.dataset.p === key));
     const list = S.rows.filter(r => {
       const p = r.best ?? r.ref;
-      if (r[key] == null || p == null || p < st.min || marketsCount(r) < 5) return false;
-      if (key === "c24" && r.v24 < 3 && (r.st?.[1] || 0) < 15) return false;   // мало продажів — стрибок може бути випадковим
+      if (r[key] == null || p == null || p < MIN_PRICE || marketsCount(r) < 5) return false;
+      if (key === "c24" && r.v24 < 3 && (r.st?.[1] || 0) < 15) return false;
       if (key === "c7" && r.st?.[1] != null && r.st[1] < 5 && S.days < 8) return false;
       if (key === "c30" && r.st?.[3] != null && r.st[3] < 5 && S.days < 31) return false;
       return Math.abs(r[key]) < 300;
@@ -246,83 +326,90 @@ function pageMovers() {
     const cols = [
       { key: "name", title: "Скін", l: true, html: r => nameCell(r.n) },
       { key: "price", title: "Ціна", html: r => `<b>${money(r.best ?? r.ref)}</b>` },
-      { key: "spark", title: "Тренд", html: r => spark(r.sp, 92, 28) },
+      { key: "spark", title: "Тренд", html: r => spark(r.sp, 96, 30) },
       { key: "ch", title: "Зміна", html: r => chg(r[key]) },
     ];
     sortableTable($("#up"), list.filter(r => r[key] > 0).sort((a, b) => b[key] - a[key]).slice(0, 60), cols, { pageSize: 30, rowHref: r => itemHref(r.n) });
     sortableTable($("#down"), list.filter(r => r[key] < 0).sort((a, b) => a[key] - b[key]).slice(0, 60), cols, { pageSize: 30, rowHref: r => itemHref(r.n) });
   };
   $$("#per button").forEach(b => (b.onclick = () => { st.period = b.dataset.p; store.set("movers", st); draw(); }));
-  $("#min").oninput = () => { st.min = parseFloat($("#min").value) || 0; store.set("movers", st); draw(); };
   draw();
 }
 
 // ================================================================== Сторінка скіна
 
+const WEAR_COLORS = { "Factory New": "#3d8bfd", "Minimal Wear": "#34d399", "Field-Tested": "#e8d36a", "Well-Worn": "#f59e4a", "Battle-Scarred": "#ff6363" };
+const daysSince = t => Math.max(0, Math.floor((Date.now() / 1000 - t) / 86400));
+const daysWord = n => (n % 10 === 1 && n % 100 !== 11 ? "день" : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? "дні" : "днів");
+
 async function pageItem(name) {
   const r = S.byName.get(name);
-  if (!r) { app.innerHTML = `<div class="empty"><b>Предмет не знайдено</b>${esc(name)}</div>`; return; }
+  if (!r) { app.innerHTML = `<div class="empty"><b>Предмет не знайдено</b>${esc(name)}<br><a class="btn" href="#/market">← До ринку</a></div>`; return; }
   const i = info(name);
-  const wears = wearVariants(name).filter(w => i.wear);
+  const wears = i.wear ? wearVariants(name) : [];
   const kinds = kindVariants(name);
   const title = i.wear ? name.slice(0, -(i.wear.length + 3)) : name;
   const my = store.get("my", []).find(x => x.name === name);
   const watched = store.get("watch", []).some(x => x.name === name);
-  const links = Object.entries(MARKET_LINKS).map(([m, f]) => `<a class="btn sm" target="_blank" rel="noopener" href="${f(name)}">${MARKET_TITLES[m]} ↗</a>`).join("");
-  const floatBar = (i.minF != null && i.maxF != null) ? `
-    <div class="k">Float</div><div class="v"><div class="floatbar">${WEARS.map(w => { const [a, b] = WEAR_FLOATS[w]; return `<span style="width:${(b - a) * 100}%;background:${{ "Factory New": "#3d8bfd", "Minimal Wear": "#3ddc97", "Field-Tested": "#e8d36a", "Well-Worn": "#f59e4a", "Battle-Scarred": "#ff6b6b" }[w]}"></span>`; }).join("")}
-      <div class="rng" style="left:${i.minF * 100}%;width:${(i.maxF - i.minF) * 100}%"></div></div>
-      <div class="hint" style="margin-top:4px">цей скін буває: ${i.minF.toFixed(2)} – ${i.maxF.toFixed(2)}</div></div>` : "";
+  const links = Object.entries(MARKET_LINKS).map(([m, f]) => `<a class="btn sm" target="_blank" rel="noopener noreferrer" href="${esc(f(name))}">${MARKET_TITLES[m]} ↗</a>`).join("");
+  const kindCls = k => (k.label.startsWith("StatTrak") ? "st" : k.label === "Souvenir" ? "sv" : "");
+  const facts = [
+    i.typeUa && ["Тип", esc(i.typeUa) + (i.weapon ? ` · ${esc(i.weapon)}` : "")],
+    i.rarityUa && ["Рідкість", `<span class="dot" style="background:${i.color}"></span>${esc(i.rarityUa)}`],
+    i.wear && ["Якість", esc(i.wearUa)],
+    i.collection && ["Колекція", esc(i.collection)],
+    my && ["У вас", `${my.qty} шт. · ${daysSince(my.added)} ${daysWord(daysSince(my.added))}`],
+  ].filter(Boolean);
+  const floatBar = i.minF != null && i.maxF != null ? `<div class="wide"><div class="k">Float цього скіна: ${i.minF.toFixed(2)} – ${i.maxF.toFixed(2)}</div>
+      <div class="floatbar">${WEARS.map(w => { const [a, b] = WEAR_FLOATS[w]; return `<span style="width:${(b - a) * 100}%;background:${WEAR_COLORS[w]}"></span>`; }).join("")}
+      <div class="rng" style="left:${i.minF * 100}%;width:${(i.maxF - i.minF) * 100}%"></div></div></div>` : "";
+
   app.innerHTML = `
     <div class="item-head">
-      <h1>${esc(title)}<small>${[i.wearUa, i.typeUa, i.collection].filter(Boolean).map(esc).join(" · ")}</small></h1>
+      <div class="ttl"><h1>${esc(title)}</h1>
+        <div class="meta">${i.stattrak ? `<span class="tag st">StatTrak™</span>` : ""}${i.souvenir ? `<span class="tag sv">Souvenir</span>` : ""}
+          ${i.rarityUa ? `<span class="tag" style="color:${i.color}"><span class="dot" style="background:${i.color}"></span>${esc(i.rarityUa)}</span>` : ""}
+          <span>${[i.wearUa, i.typeUa].filter(Boolean).map(esc).join(" · ")}</span></div></div>
       <div class="row">
         <button class="btn ${watched ? "on" : ""}" id="b-watch">${watched ? "★ У бажаному" : "☆ У бажане"}</button>
         <button class="btn" id="b-cmp">⇄ Порівняти</button>
         <button class="btn" id="b-my">${my ? "✓ У моїх скінах" : "+ До моїх скінів"}</button>
         <button class="btn" id="b-deal">+ Угода</button>
-        <button class="btn ghost" id="b-copy">Копіювати назву</button>
+        <button class="btn ghost" id="b-copy" title="Копіювати назву">⧉</button>
       </div>
     </div>
     <div class="grid hero">
-      <div class="card">${photo(name, { size: "512fx384f", big: true })}
-        <div class="badges">${i.rarityUa ? `<span class="badge" style="color:${i.color};border-color:${i.color}55">${esc(i.rarityUa)}</span>` : ""}
-          ${i.wear ? `<span class="badge">${WEAR_SHORT[i.wear]}</span>` : ""}${i.stattrak ? `<span class="badge" style="color:#f59e4a">StatTrak™</span>` : ""}${i.souvenir ? `<span class="badge" style="color:#f5d04a">Souvenir</span>` : ""}</div>
+      <div class="card photo-card">${photo(name, { size: "512fx384f", big: true })}
+        ${kinds.length ? `<div class="kinds">${kinds.map(k => `<a class="${kindCls(k)} ${k.current ? "on" : ""}" href="${itemHref(k.name)}"><span class="k1">${k.label}</span><span class="k2">${k.row?.best ?? k.row?.ref ? `від <b>${money(k.row.best ?? k.row.ref)}</b>` : "немає пропозицій"}</span></a>`).join("")}</div>` : ""}
       </div>
-      <div class="card">
-        ${kinds.length ? `<div class="variants">${kinds.map(k => `<a class="btn sm ${k.current ? "on" : ""}" href="${itemHref(k.name)}">${k.label} <b>${money(k.row?.best ?? k.row?.ref)}</b>${!k.current && r.best && k.row?.best ? ` <span class="muted">(${pct((k.row.best / r.best - 1) * 100, 0)})</span>` : ""}</a>`).join("")}</div>` : ""}
-        <div class="info">
-          ${i.typeUa ? `<div class="k">Тип</div><div class="v">${esc(i.typeUa)}${i.weapon ? ` · ${esc(i.weapon)}` : ""}</div>` : ""}
-          ${i.rarityUa ? `<div class="k">Рідкість</div><div class="v"><span class="dot" style="background:${i.color}"></span> ${esc(i.rarityUa)} <span class="muted">(${esc(i.rarity)})</span></div>` : ""}
-          ${i.wear ? `<div class="k">Якість</div><div class="v">${esc(i.wearUa)} <span class="muted">(${i.wear})</span></div>` : ""}
-          ${floatBar}
-          ${i.collection ? `<div class="k">Колекція</div><div class="v">${esc(i.collection)}</div>` : ""}
-          ${my ? `<div class="k">У вас</div><div class="v">${my.qty} шт.${my.buy ? ` · купили по ${money(my.buy)}` : ""}</div>` : ""}
+      <div class="side-stack">
+        <div class="card">
+          <div class="prices">
+            <div><span class="lbl">Купити від</span><span class="big">${money(r.best)}</span><span class="where">${esc(MARKET_TITLES[r.bestM] || "—")}</span></div>
+            <div><span class="lbl">Продати одразу</span><span class="mid up">${money(r.sell)}</span><span class="where">${esc(MARKET_TITLES[r.sellM] || "немає ордерів")}</span></div>
+            <div><span class="lbl">Ринкова ціна</span><span class="mid">${money(r.ref)}</span><span class="where">медіана 6 маркетів</span></div>
+          </div>
+          <div class="changes"><div><span>24 год</span>${chg(r.c24)}</div><div><span>7 днів</span>${chg(r.c7)}</div><div><span>30 днів</span>${chg(r.c30)}</div></div>
+          <div class="links mt">${links}</div>
         </div>
-        <div class="pricebox">
-          <div><div class="lbl">Купити від</div><div class="big">${money(r.best)}</div><div class="where">${MARKET_TITLES[r.bestM] || ""}</div></div>
-          <div><div class="lbl">Продати одразу</div><div class="mid up">${money(r.sell)}</div><div class="where">${MARKET_TITLES[r.sellM] || "немає ордерів"}</div></div>
-          <div><div class="lbl">Ринкова ціна</div><div class="mid">${money(r.ref)}</div><div class="where">медіана маркетів</div></div>
-          <div class="chips"><span>24 год ${chg(r.c24)}</span><span>7 днів ${chg(r.c7)}</span><span>30 днів ${chg(r.c30)}</span></div>
-        </div>
-        <div class="row mt">${links}</div>
+        <div class="card"><div class="facts">${facts.map(([k, v]) => `<div><div class="k">${k}</div><div class="v">${v}</div></div>`).join("")}${floatBar}</div></div>
       </div>
     </div>
     ${wears.length ? `<div class="card wears">${wears.map(w => `<div class="wear ${w.current ? "on" : ""} ${w.row ? "" : "na"}" data-n="${esc(w.name)}">
         <div class="w1">${WEAR_UA[w.wear]} <span class="muted">${WEAR_SHORT[w.wear]}</span></div>
         <div class="w2">${w.row ? `від <b style="color:var(--text)">${money(w.row.best ?? w.row.ref)}</b>` : "немає пропозицій"}</div></div>`).join("")}</div>` : ""}
     <div class="grid two mt">
-      <div class="card" id="verdict"><h3>Чи вигідно зараз?</h3><div class="muted">Рахую…</div></div>
-      <div class="card" id="sellbox"></div>
+      <div class="card" id="verdict"><h3>Чи вигідно купувати зараз?</h3><div class="muted">Рахую…</div></div>
+      <div class="card flush" id="sellbox"></div>
     </div>
     <div class="grid chart-card mt">
       <div class="card">
-        <div class="row" style="margin-bottom:10px"><div class="seg" id="per">
+        <div class="chart-top"><h3 style="margin:0">Історія ціни</h3><div class="grow"></div><div class="seg" id="per">
           <button data-d="3">3 дні</button><button data-d="7">7 днів</button><button data-d="30">30 днів</button><button data-d="90">90 днів</button><button data-d="365">1 рік</button><button data-d="99999">Усе</button></div></div>
         <div class="legend" id="legend"></div>
         <div class="chart-box" id="chart"></div>
       </div>
-      <div class="card" style="padding:16px 8px 6px"><h3 style="padding:0 12px">Ціни на всіх маркетах</h3><div id="mk"></div></div>
+      <div class="card flush"><h3>Ціни на всіх маркетах</h3><div id="mk"></div></div>
     </div>` + foot();
 
   $$(".wear[data-n]").forEach(el => el.addEventListener("click", () => { if (!el.classList.contains("na")) location.hash = itemHref(el.dataset.n); }));
@@ -333,7 +420,7 @@ async function pageItem(name) {
   $("#b-deal").onclick = () => dealDialog(name);
 
   // маркети
-  const rows = S.markets.map((m, idx) => ({ m, price: r.p[idx], order: S.orderMarkets.includes(m) ? r.o[S.orderMarkets.indexOf(m)] : null })).filter(x => x.price || x.order);
+  const rows = S.markets.map((m, idx) => ({ m, price: r.p[idx], order: orderOf(r, m) })).filter(x => x.price || x.order);
   const maxOrder = Math.max(...rows.map(x => x.order || 0));
   sortableTable($("#mk"), rows, [
     { key: "m", title: "Маркет", l: true, html: x => `<b>${MARKET_TITLES[x.m]}</b> <span class="muted">${MARKET_KIND[x.m] || "P2P"}</span>` },
@@ -342,13 +429,13 @@ async function pageItem(name) {
   ], { sortKey: "price", desc: false, pageSize: 20 });
 
   // скільки отримаю на руки
-  const fees = { ...DEFAULT_FEES, ...store.get("fees", {}) };
-  const opts = sellOptions(rows.map(x => ({ market: x.m, price: x.price, buy_order: x.order })), fees, MARKET_TITLES).slice(0, 5);
+  const opts = sellOptions(rows.map(x => ({ market: x.m, price: x.price, buy_order: x.order })), fees(), MARKET_TITLES).slice(0, 6);
   $("#sellbox").innerHTML = `<h3>Скільки отримаю на руки <small>після комісії маркету</small></h3>
-    <table class="t"><thead><tr><th class="l">Маркет</th><th>Виставити → на руки</th><th>Одразу → на руки</th></tr></thead><tbody>
-    ${opts.map(o => `<tr><td class="l">${esc(o.title)} <span class="muted">−${(o.fee * 100).toFixed(1).replace(".0", "")}%</span></td>
-      <td>${money(o.list)} → <b class="up">${money(o.listNet)}</b></td><td>${o.instant ? `${money(o.instant)} → <b class="up">${money(o.instantNet)}</b>` : "—"}</td></tr>`).join("")}
-    </tbody></table><div class="hint mt">Комісії приблизні — змінюються в «Калькуляторах».</div>`;
+    <table class="t"><thead><tr><th class="l">Маркет</th><th>Виставити на продаж</th><th>Продати одразу</th></tr></thead><tbody>
+    ${opts.map(o => `<tr><td class="l"><b>${esc(o.title)}</b> <span class="muted">комісія ${(o.fee * 100).toFixed(1).replace(".0", "")}%</span></td>
+      <td><div class="net"><span class="from">${money(o.list)} →</span><b>${money(o.listNet)}</b></div></td>
+      <td>${o.instant ? `<div class="net"><span class="from">${money(o.instant)} →</span><b>${money(o.instantNet)}</b></div>` : `<span class="muted">немає ордерів</span>`}</td></tr>`).join("")}
+    </tbody></table><div class="hint" style="padding:12px 16px 16px">«Виставити» — ставите трохи дешевше за найдешевшу пропозицію й чекаєте покупця. «Одразу» — продаєте в ордер на купівлю. Комісії можна змінити в «Калькуляторах».</div>`;
 
   // історія
   let h;
@@ -363,7 +450,7 @@ async function pageItem(name) {
   const vals = since(90).map(p => p[1]).concat(r.st?.[4] ? [r.st[4]] : []).concat(r.st?.[2] ? [r.st[2]] : []).concat(r.st?.[0] ? [r.st[0]] : []);
   if (vals.length) { lo = Math.min(...vals, r.ref || Infinity); hi = Math.max(...vals, r.ref || -Infinity); }
   const v = dealVerdict(r.ref, avg30, avg90, lo, hi);
-  $("#verdict").innerHTML = `<h3>Чи вигідно зараз?</h3><div class="verdict ${v.tone || ""}">${v.label}</div><div class="muted">${esc(v.text)} ${v.tone ? `Дані: ${src}.` : ""}</div>
+  $("#verdict").innerHTML = `<h3>Чи вигідно купувати зараз?</h3><div class="verdict ${v.tone || ""}">${v.label}</div><div class="muted">${esc(v.text)} ${v.tone ? `Дані: ${src}.` : ""}</div>
     ${v.position != null && v.tone ? `<div class="range"><div class="knob" style="left:${v.position * 100}%"></div></div><div class="range-l"><span>мін. ${money(lo)}</span><span>середня 30 дн. ${money(avg30)}</span><span>макс. ${money(hi)}</span></div>` : ""}`;
 
   const enabled = new Set(store.get("chart_series", ["ref", "skinport", "csgomarket", "csfloat"]));
@@ -407,21 +494,27 @@ function watchDialog(name, done) {
 function myDialog(name, done) {
   const list = store.get("my", []);
   const cur = list.find(x => x.name === name);
-  modal(`<h3>Мої скіни: ${esc(name || "новий предмет")}</h3>
+  const dateVal = t => new Date((t || Date.now() / 1000) * 1000).toISOString().slice(0, 10);
+  modal(`<h3>${cur ? "Змінити" : "Додати"}: ${esc(name || "новий предмет")}</h3>
     <div class="form">
       ${name ? "" : `<span class="muted">Предмет</span><input class="input" id="m-name" placeholder="Почніть вводити назву…">`}
-      <span class="muted">Кількість</span><input class="input" id="m-q" type="number" min="1" step="1" value="${cur?.qty ?? 1}">
+      <span class="muted">Кількість</span><input class="input" id="m-q" type="number" min="1" max="10000" step="1" value="${cur?.qty ?? 1}">
       <span class="muted">Ціна купівлі за 1 шт., $</span><input class="input" id="m-b" type="number" min="0" step="0.01" value="${cur?.buy ?? ""}" placeholder="необов'язково">
+      <span class="muted">Коли отримали</span><input class="input" id="m-d" type="date" max="${dateVal()}" value="${dateVal(cur?.added)}">
     </div>
+    ${cur?.source === "steam" ? `<p class="hint" style="margin-top:-8px">Предмет з інвентаря Steam: кількість оновлюється сама.</p>` : ""}
     <div class="row"><button class="btn primary" id="m-ok">Зберегти</button>${cur ? `<button class="btn" id="m-del">Прибрати</button>` : ""}<button class="btn ghost" data-close>Скасувати</button></div>`,
   (bg, close) => {
     let chosen = name;
     if (!name) autocomplete($("#m-name", bg), n => (chosen = n));
     $("#m-ok", bg).onclick = () => {
       if (!chosen || !S.byName.has(chosen)) { toast("Виберіть предмет зі списку"); return; }
-      const qty = Math.max(1, parseInt($("#m-q", bg).value) || 1), buy = parseFloat($("#m-b", bg).value);
+      const qty = Math.max(1, Math.min(10000, parseInt($("#m-q", bg).value) || 1)), buy = parseFloat($("#m-b", bg).value);
+      const d = new Date($("#m-d", bg).value + "T12:00:00").getTime() / 1000;
+      const added = isNaN(d) ? (cur?.added ?? Date.now() / 1000) : Math.min(d, Date.now() / 1000);
+      const dateChanged = !cur || Math.abs(added - (cur.added || 0)) > 86400;
       const next = store.get("my", []).filter(x => x.name !== chosen);
-      next.push({ name: chosen, qty, buy: isNaN(buy) ? null : buy, added: Date.now() / 1000, source: cur?.source || "manual" });
+      next.push({ name: chosen, qty, buy: isNaN(buy) || buy < 0 ? null : buy, added, addPrice: dateChanged ? null : cur.addPrice ?? null, source: cur?.source || "manual" });
       store.set("my", next); close(); toast("Збережено"); done?.();
     };
     $("#m-del", bg)?.addEventListener("click", () => { store.set("my", store.get("my", []).filter(x => x.name !== name)); close(); done?.(); });
@@ -459,187 +552,117 @@ function dealDialog(name, done) {
 
 // ================================================================== Мої скіни
 
+const MY_SORTS = [
+  ["value:desc", "Вартість: від дорогих до дешевих"], ["value:asc", "Вартість: від дешевих до дорогих"],
+  ["since:desc", "Найбільше виросли, відколи у вас"], ["since:asc", "Найбільше впали, відколи у вас"],
+  ["held:desc", "Найдовше у вас"], ["held:asc", "Найновіші"],
+  ["c24:desc", "Зміна за 24 год"], ["name:asc", "За назвою (А–Я)"],
+];
+
+function myNotice() {
+  if (!SERVER) return "";
+  if (!loggedIn()) return `<div class="note-bar">${STEAM_SVG.replace("<svg", '<svg width="20" height="20"')}<div class="grow" style="flex:1">Увійдіть через Steam — інвентар підтягнеться сам і оновлюватиметься щоразу, коли відкриваєте сайт.</div>${steamButton()}</div>`;
+  const s = store.get("steam_sync", null);
+  if (SYNC.busy) return `<div class="note-bar"><div class="spinner"></div>Підтягую інвентар зі Steam…</div>`;
+  if (s && !s.ok && s.error === "private") return `<div class="note-bar warn"><b>Інвентар прихований.</b>&nbsp;Відкрийте Steam → Профіль → Редагувати профіль → Приватність → «Інвентар: Публічний». Сайт перевірить ще раз сам.<div style="flex:1"></div><a class="btn sm" target="_blank" rel="noopener noreferrer" href="https://steamcommunity.com/my/edit/settings">Налаштування Steam ↗</a></div>`;
+  if (s && !s.ok) return `<div class="note-bar warn">Steam зараз не відповідає. Показую збережений список, а інвентар підтягнеться сам, щойно Steam відповість.</div>`;
+  return "";
+}
+
 async function pageMy() {
   const list = store.get("my", []);
-  app.innerHTML = head("Мої скіни", "Зберігаються лише у вашому браузері",
-    `<label class="row" style="gap:8px;flex-wrap:nowrap"><span class="muted">Рахувати за</span><select class="input" id="my-src">${valueSources().map(([k, t]) => `<option value="${k}">${t}</option>`).join("")}</select></label>
-     ${store.get("steam_login", null) ? `<button class="btn steam" id="b-steam">${STEAM_SVG}<span>Оновити інвентар</span></button>` : ""}<button class="btn" id="b-add">+ Додати вручну</button>
-     <button class="btn ghost" id="b-exp">Резервна копія</button>`) +
-    `<div class="grid kpis" id="kpis"></div>
-     <div class="grid chart-card"><div class="card"><h3>Вартість портфеля <small>історія за ринковою ціною</small></h3><div class="chart-box" id="pchart" style="height:260px"></div></div>
-     <div class="card" id="sellpanel"></div></div>
-     <div class="card mt" style="padding:6px 6px 0" id="tbl"></div>` + foot();
-  $("#b-add").onclick = () => myDialog(null, route);
-  $("#b-steam")?.addEventListener("click", steamImport);
   const src = store.get("my_src", "ref");
-  $("#my-src").value = src;
+  const sort = MY_SORTS.some(s => s[0] === store.get("my_sort")) ? store.get("my_sort") : "value:desc";
+  const s = store.get("steam_sync", null);
+  const sub = loggedIn() && s?.ok ? `Інвентар Steam підтягується сам · ${syncText().toLowerCase()}` : "Зберігаються лише у вашому браузері";
+  app.innerHTML = head("Мої скіни", sub,
+    `<label class="row" style="gap:8px"><span class="muted">Рахувати за</span>${srcSelect("my-src", src)}</label>
+     ${select("my-sort", MY_SORTS, sort)}
+     <button class="btn" id="b-add">+ Додати вручну</button>`) +
+    myNotice() +
+    `<div class="grid kpis" id="kpis"></div>
+     <div class="grid chart-card"><div class="card"><h3>Вартість портфеля <small>за ринковою ціною</small></h3><div class="chart-box" id="pchart" style="height:270px"></div></div>
+     <div class="card" id="sellpanel"></div></div>
+     <div class="card flush mt" id="tbl"></div>
+     ${loggedIn() ? `<p class="hint mt">Предмети з трейд-баном Steam показує лише власнику, тому сайт їх не бачить. Їх можна додати кнопкою «+ Додати вручну» (вони позначаться ✎).</p>` : ""}` + foot();
+  $("#b-add").onclick = () => myDialog(null, route);
   $("#my-src").onchange = () => { store.set("my_src", $("#my-src").value); route(); };
-  const val = r => valueOf(r, src);
-  $("#b-exp").onclick = backupDialog;
   if (!list.length) {
     $("#kpis").innerHTML = "";
-    $("#tbl").innerHTML = `<div class="empty"><b>Тут поки порожньо</b>Додайте скіни вручну або імпортуйте інвентар зі Steam — вартість і прибуток порахуються автоматично.</div>`;
-    $("#pchart").innerHTML = `<div class="empty">Графік з'явиться, коли додасте скіни.</div>`;
-    $("#sellpanel").innerHTML = `<h3>Де продати дорожче</h3><div class="muted">Додайте скіни.</div>`;
+    $("#tbl").innerHTML = `<div class="empty"><b>Тут поки порожньо</b>${loggedIn() ? "Чекаю на інвентар зі Steam або додайте скіни вручну." : "Увійдіть через Steam або додайте скіни вручну — вартість і прибуток порахуються автоматично."}</div>`;
+    $("#pchart").innerHTML = `<div class="empty">Графік з'явиться, коли будуть скіни.</div>`;
+    $("#sellpanel").innerHTML = `<h3>Де продати дорожче</h3><div class="muted">Поки немає скінів.</div>`;
     return;
   }
+  const val = r => valueOf(r, src);
   const items = list.map(x => ({ ...x, r: S.byName.get(x.name) })).filter(x => x.r);
-  const sum = f => items.reduce((s, x) => s + (f(x) || 0) * x.qty, 0);
+  const qtyAll = items.reduce((t, x) => t + x.qty, 0);
+  const sum = f => items.reduce((t, x) => t + (f(x) || 0) * x.qty, 0);
   const total = sum(x => val(x.r));
   const prev24 = sum(x => (x.r.c24 != null ? (val(x.r) ?? 0) / (1 + x.r.c24 / 100) : val(x.r)));
   const sellAll = sum(x => x.r.sell);
   const withBuy = items.filter(x => x.buy != null);
-  const invested = withBuy.reduce((s, x) => s + x.buy * x.qty, 0);
-  const nowBought = withBuy.reduce((s, x) => s + (val(x.r) ?? 0) * x.qty, 0);
-  const kpi = (cap, val, note, c = "") => `<div class="card kpi"><div class="cap">${cap}</div><div class="val ${c}">${val}</div><div class="note">${note}</div></div>`;
+  const invested = withBuy.reduce((t, x) => t + x.buy * x.qty, 0);
+  const nowBought = withBuy.reduce((t, x) => t + (val(x.r) ?? 0) * x.qty, 0);
+  const sinceOf = x => (x.addPrice && x.r.ref ? (x.r.ref / x.addPrice - 1) * 100 : null);
+  const withSince = items.filter(x => sinceOf(x) != null);
+  const sinceThen = withSince.reduce((t, x) => t + x.addPrice * x.qty, 0), sinceNow = withSince.reduce((t, x) => t + x.r.ref * x.qty, 0);
   $("#kpis").innerHTML =
-    kpi("Вартість", money(total), `${items.reduce((s, x) => s + x.qty, 0)} предметів`) +
+    kpi("Вартість", money(total), `${qtyAll} предметів · ${esc(srcTitle(src).toLowerCase())}`) +
     kpi("За день", (total - prev24 >= 0 ? "+" : "") + money(total - prev24), pct(prev24 ? (total / prev24 - 1) * 100 : null), cls(total - prev24)) +
-    kpi("Продати все одразу", money(sellAll), "найвищі ордери на купівлю, без комісій") +
-    kpi("Прибуток від покупки", withBuy.length ? (nowBought - invested >= 0 ? "+" : "") + money(nowBought - invested) : "—",
-      withBuy.length ? `${pct(invested ? (nowBought / invested - 1) * 100 : null)} від вкладених ${money(invested)}` : "вкажіть ціну купівлі", cls(nowBought - invested));
+    kpi("Продати все одразу", money(sellAll), "найвищі ордери на купівлю, до комісії") +
+    (withBuy.length
+      ? kpi("Прибуток від покупки", (nowBought - invested >= 0 ? "+" : "") + money(nowBought - invested), `${pct(invested ? (nowBought / invested - 1) * 100 : null)} від вкладених ${money(invested)}`, cls(nowBought - invested))
+      : kpi("Відколи у вас", withSince.length ? (sinceNow - sinceThen >= 0 ? "+" : "") + money(sinceNow - sinceThen) : "—", withSince.length ? `${pct((sinceNow / sinceThen - 1) * 100)} від дня отримання` : "з’явиться, щойно буде історія цін", cls(sinceNow - sinceThen)));
   const top = [...items].sort((a, b) => (b.r.ref || 0) - (a.r.ref || 0))[0];
-  const offers = S.orderMarkets.map((m, i) => [m, top.r.o[i]]).filter(([, v]) => v).sort((a, b) => b[1] - a[1]);
+  const offers = S.markets.filter(m => !["csmoney", "lootfarm"].includes(m)).map(m => [m, sellNet(top.r, m)]).filter(([, v]) => v).sort((a, b) => b[1] - a[1]).slice(0, 6);
   const maxO = offers[0]?.[1] || 1;
-  $("#sellpanel").innerHTML = `<h3>Де продати дорожче</h3><div class="name" style="margin-bottom:14px">${photo(top.name)}<div class="muted">${esc(top.name)}</div></div>
-    <div class="bars">${offers.map(([m, v], i) => `<div class="b"><span>${MARKET_TITLES[m]}</span><div class="track"><div class="fill" style="width:${v / maxO * 100}%;${i ? "opacity:.45" : ""}"></div></div><span class="${i ? "" : "up"}">${money(v)}</span></div>`).join("") || `<div class="muted">Ордерів немає</div>`}</div>
-    <div class="hint mt">Купити найдешевше: <b>${money(top.r.best)}</b> на ${MARKET_TITLES[top.r.bestM] || "—"}</div>`;
-  sortableTable($("#tbl"), items, [
+  $("#sellpanel").innerHTML = `<h3>Де продати дорожче <small>на руки після комісії</small></h3><div class="name" style="margin-bottom:16px;min-width:0">${photo(top.name)}<div><div class="nm">${esc(top.name)}</div><div class="sub2">найдорожчий у вас</div></div></div>
+    <div class="bars">${offers.map(([m, v], k) => `<div class="b"><span>${MARKET_TITLES[m]}</span><div class="track"><div class="fill" style="width:${v / maxO * 100}%;${k ? "opacity:.45" : ""}"></div></div><span class="${k ? "" : "up"}">${money(v)}</span></div>`).join("") || `<div class="muted">Пропозицій немає</div>`}</div>`;
+
+  const cols = [
     { key: "name", title: "Скін", l: true, sort: x => x.name, html: x => nameCell(x.name) },
     { key: "qty", title: "К-сть", sort: x => x.qty, html: x => x.qty },
-    { key: "buy", title: "Купівля ✎", sort: x => x.buy, html: x => (x.buy != null ? money(x.buy) : `<span class="muted">—</span>`) },
+    { key: "held", title: "У вас", sort: x => -x.added, html: x => `<span title="з ${new Date(x.added * 1000).toLocaleDateString("uk-UA")}">${daysSince(x.added)} ${daysWord(daysSince(x.added))}</span>${x.source === "manual" ? ` <span class="muted" title="додано вручну">✎</span>` : ""}` },
     { key: "price", title: "Ціна", sort: x => val(x.r), html: x => `<b>${money(val(x.r))}</b>` },
     { key: "c24", title: "24 год", sort: x => x.r.c24, html: x => chg(x.r.c24) },
-    { key: "c7", title: "7 днів", sort: x => x.r.c7, html: x => chg(x.r.c7) },
+    { key: "since", title: "Відколи у вас", sort: sinceOf, html: x => (sinceOf(x) != null ? `<span title="було ${money(x.addPrice)} → зараз ${money(x.r.ref)}">${chg(sinceOf(x))}</span>` : `<span class="muted">—</span>`) },
     { key: "spark", title: "Тренд", html: x => spark(x.r.sp) },
-    { key: "sell", title: "Продати одразу", sort: x => x.r.sell, html: x => priceCell(x.r.sell, x.r.sellM) },
     { key: "value", title: "Вартість", sort: x => (val(x.r) || 0) * x.qty, html: x => `<b>${money((val(x.r) || 0) * x.qty)}</b>` },
     { key: "pnl", title: "Прибуток", sort: x => (x.buy != null ? ((val(x.r) || 0) - x.buy) * x.qty : null),
       html: x => (x.buy != null ? `<span class="${cls((val(x.r) || 0) - x.buy)}">${money(((val(x.r) || 0) - x.buy) * x.qty)}</span>` : `<span class="muted">—</span>`) },
-    { key: "x", title: "", html: () => `<span class="x" data-act="edit" title="Змінити">✎</span>` },
-  ], { sortKey: "value", pageSize: 200, onRow: (x, e) => (e.target.closest("[data-act=edit]") || e.target.closest("td:nth-child(3)") ? myDialog(x.name, route) : (location.hash = itemHref(x.name))) });
-  $$("#tbl [data-act=edit]").forEach(el => el.addEventListener("click", e => { const tr = e.target.closest("tr"); myDialog(items[+tr.dataset.i].name, route); }));
+    { key: "x", title: "", html: () => `<span class="x" data-act="edit" title="Ціна купівлі, дата, кількість">✎</span>` },
+  ];
+  const [sk, sd] = sort.split(":");
+  const table = sortableTable($("#tbl"), items, cols, { sortKey: sk, desc: sd === "desc", pageSize: 200,
+    onRow: (x, e) => (e.target.closest("[data-act=edit]") ? myDialog(x.name, route) : (location.hash = itemHref(x.name))) });
+  const wireEdit = () => $$("#tbl [data-act=edit]").forEach(el => el.addEventListener("click", e => { const tr = e.target.closest("tr"); myDialog(items[+tr.dataset.i].name, route); }));
+  wireEdit();
+  $("#my-sort").onchange = () => { const v = $("#my-sort").value, [k, d] = v.split(":"); store.set("my_sort", v); table.setSort(k, d === "desc"); wireEdit(); };
 
-  // графік портфеля з історії кожного предмета
+  // історія: графік портфеля + ціна в день отримання для «Відколи у вас»
   try {
     const shards = [...new Set(items.map(x => shardOf(x.name)))];
     await Promise.all(shards.map(loadShard));
     const hs = await Promise.all(items.map(x => history(x.name)));
     const byT = new Map();
+    let filled = false;
+    const saved = store.get("my", []);
     hs.forEach((h, k) => {
-      for (const [t, v] of seriesPoints(h, "ref", 99999)) byT.set(t, (byT.get(t) || 0) + v * items[k].qty);
+      const pts = seriesPoints(h, "ref", 99999);
+      for (const [t, v] of pts) byT.set(t, (byT.get(t) || 0) + v * items[k].qty);
+      const x = items[k];
+      if (!x.addPrice && pts.length) {
+        const t0 = x.added * 1000;
+        const near = pts.reduce((b, p) => (Math.abs(p[0] - t0) < Math.abs(b[0] - t0) ? p : b), pts[0]);
+        const rec = saved.find(y => y.name === x.name);
+        if (rec && near[1]) { rec.addPrice = near[1]; x.addPrice = near[1]; filled = true; }
+      }
     });
+    if (filled && document.body.contains($("#pchart"))) { store.set("my", saved); route(); return; }
     const pts = [...byT.entries()].sort((a, b) => a[0] - b[0]);
     if (document.body.contains($("#pchart"))) lineChart($("#pchart"), [{ label: "Портфель", color: accent(), fill: true, points: pts }]);
-  } catch { $("#pchart").innerHTML = `<div class="empty">Не вдалося завантажити історію.</div>`; }
-}
-
-function mergeInventory(counts) {
-  const my = store.get("my", []);
-  let added = 0;
-  const names = new Set(Object.keys(counts));
-  for (const [n, q] of Object.entries(counts)) {
-    const ex = my.find(x => x.name === n);
-    if (ex) { if (ex.source === "steam") ex.qty = q; }
-    else { my.push({ name: n, qty: q, buy: null, added: Date.now() / 1000, source: "steam" }); added++; }
-  }
-  // предмети зі Steam, яких більше немає в інвентарі (продані) — прибираємо
-  const kept = my.filter(x => x.source !== "steam" || names.has(x.name));
-  store.set("my", kept);
-  return { total: names.size, added, removed: my.length - kept.length };
-}
-
-async function steamImport() {
-  const id = store.get("steam_login", null);
-  if (SERVER && id) {
-    toast("Завантажую інвентар зі Steam…");
-    try {
-      const r = await fetch(`/api/inventory/${id}`);
-      const d = await r.json();
-      if (d.items) {
-        const res = mergeInventory(d.items);
-        toast(`Інвентар ${d.stale ? "(збережена копія) " : ""}оновлено: ${res.total} предметів${res.added ? `, нових ${res.added}` : ""}`);
-        if (location.hash.startsWith("#/my")) route(); else location.hash = "#/my";
-        return;
-      }
-      steamProblem(d.error === "private" ? "private" : "busy");
-    } catch { steamProblem("busy"); }
-    return;
-  }
-  steamImportManual();
-}
-
-function steamProblem(kind) {
-  modal(kind === "private"
-    ? `<h3>Інвентар прихований</h3><p class="muted">Steam не показує ваш інвентар, бо він приватний. Відкрийте <b>Steam → Профіль → Редагувати профіль → Приватність</b> і встановіть «Інвентар: Публічний». Потім натисніть «Спробувати ще раз».</p>
-       <div class="row"><button class="btn primary" id="p-retry">Спробувати ще раз</button><a class="btn" target="_blank" rel="noopener" href="https://steamcommunity.com/my/edit/settings">Відкрити налаштування Steam ↗</a><button class="btn ghost" data-close>Закрити</button></div>`
-    : `<h3>Steam зараз перевантажений</h3><p class="muted">Steam тимчасово не віддав інвентар. Так буває кілька хвилин — спробуйте ще раз трохи пізніше.</p>
-       <div class="row"><button class="btn primary" id="p-retry">Спробувати ще раз</button><button class="btn ghost" data-close>Закрити</button></div>
-       <p class="hint mt"><a id="p-manual" style="cursor:pointer;text-decoration:underline">Інший спосіб імпорту</a></p>`,
-  (bg, close) => {
-    $("#p-retry", bg).onclick = () => { close(); steamImport(); };
-    $("#p-manual", bg)?.addEventListener("click", () => { close(); steamImportManual(); });
-  });
-}
-
-function steamImportManual() {
-  modal(`<h3>Імпорт інвентаря зі Steam</h3>
-    <p class="muted">Запасний спосіб, якщо Steam не віддав інвентар автоматично. Жодних паролів і ключів — лише публічний інвентар.</p>
-    <div class="form"><span class="muted">1. Трейд-посилання або SteamID64</span><input class="input" id="s-id" placeholder="https://steamcommunity.com/tradeoffer/new/?partner=…"></div>
-    <div class="row"><a class="btn" id="s-open" target="_blank" rel="noopener">Відкрити мій інвентар ↗</a></div>
-    <p class="muted mt">2. На сторінці, що відкриється, натисніть <b>Ctrl+A</b>, потім <b>Ctrl+C</b> і вставте сюди (<b>Ctrl+V</b>):</p>
-    <textarea class="input" id="s-json" placeholder='{"assets":[...],"descriptions":[...]}'></textarea>
-    <div class="row mt"><button class="btn primary" id="s-ok">Імпортувати</button><button class="btn ghost" data-close>Скасувати</button></div>
-    <p class="hint">Предмети з торговим блоком Steam показує лише власнику — їх додайте вручну.</p>`,
-  (bg, close) => {
-    const saved = store.get("steam_id", "");
-    $("#s-id", bg).value = saved;
-    const upd = () => {
-      const id = steamId($("#s-id", bg).value);
-      const a = $("#s-open", bg);
-      if (id) { a.href = `https://steamcommunity.com/inventory/${id}/730/2?l=english&count=2000`; a.classList.remove("ghost"); store.set("steam_id", $("#s-id", bg).value); }
-      else a.removeAttribute("href");
-    };
-    $("#s-id", bg).oninput = upd; upd();
-    $("#s-open", bg).onclick = e => { if (!$("#s-open", bg).href) { e.preventDefault(); toast("Спершу вставте трейд-посилання або SteamID64"); } };
-    $("#s-ok", bg).onclick = () => {
-      let data;
-      try { data = JSON.parse($("#s-json", bg).value); } catch { toast("Це не схоже на текст інвентаря — скопіюйте всю сторінку"); return; }
-      if (!data || !data.descriptions) { toast(data && data.success === false ? "Інвентар приватний — відкрийте його в налаштуваннях Steam" : "Інвентар порожній"); return; }
-      const desc = new Map(data.descriptions.map(d => [`${d.classid}_${d.instanceid}`, d]));
-      const counts = {};
-      for (const a of data.assets || []) {
-        const d = desc.get(`${a.classid}_${a.instanceid}`);
-        if (!d || !d.marketable) continue;
-        counts[d.market_hash_name] = (counts[d.market_hash_name] || 0) + Number(a.amount || 1);
-      }
-      const res = mergeInventory(counts); const added = res.added;
-      close(); toast(`Імпортовано: ${Object.keys(counts).length} предметів (нових ${added})`); route();
-    };
-  });
-}
-
-function steamId(text) {
-  text = (text || "").trim();
-  const p = text.match(/partner=(\d+)/);
-  if (p) return (BigInt(p[1]) + 76561197960265728n).toString();
-  const pr = text.match(/profiles\/(\d{17})/) || text.match(/^(\d{17})$/);
-  return pr ? pr[1] : null;
-}
-
-function backupDialog() {
-  const keys = ["my", "watch", "deals", "compare", "fees"];
-  const dump = JSON.stringify(Object.fromEntries(keys.map(k => [k, store.get(k, null)])), null, 1);
-  modal(`<h3>Резервна копія</h3><p class="muted">Скопіюйте текст, щоб перенести свої скіни, бажане й угоди в інший браузер, або вставте сюди збережену копію.</p>
-    <textarea class="input" id="bk">${esc(dump)}</textarea>
-    <div class="row mt"><button class="btn" id="bk-copy">Копіювати</button><button class="btn primary" id="bk-load">Відновити з тексту</button><button class="btn ghost" data-close>Закрити</button></div>`,
-  (bg, close) => {
-    $("#bk-copy", bg).onclick = () => { navigator.clipboard?.writeText($("#bk", bg).value); toast("Скопійовано"); };
-    $("#bk-load", bg).onclick = () => {
-      try { const d = JSON.parse($("#bk", bg).value); for (const k of keys) if (d[k] != null) store.set(k, d[k]); close(); toast("Відновлено"); route(); }
-      catch { toast("Текст копії пошкоджений"); }
-    };
-  });
+  } catch { if ($("#pchart")) $("#pchart").innerHTML = `<div class="empty">Не вдалося завантажити історію.</div>`; }
 }
 
 // ================================================================== Бажане
@@ -658,7 +681,7 @@ function pageWatch() {
   app.innerHTML = head("Бажане", "Скіни, які хочете купити, і цільові ціни",
     `${"Notification" in window && Notification.permission !== "granted" ? `<button class="btn" id="b-notif">🔔 Увімкнути сповіщення</button>` : ""}`) +
     `<div class="card"><div class="row"><input class="input search" id="w-add" placeholder="Додати скін у бажане…"></div></div>
-     <div class="card mt" style="padding:6px 6px 0" id="tbl"></div>
+     <div class="card flush mt" id="tbl"></div>
      <p class="hint mt">Сайт перевіряє цілі щоразу, коли ви його відкриваєте. Для сповіщень 24/7 — програма для Windows/Mac.</p>` + foot();
   autocomplete($("#w-add"), n => watchDialog(n, route));
   $("#b-notif")?.addEventListener("click", () => Notification.requestPermission().then(() => route()));
@@ -684,60 +707,70 @@ function pageWatch() {
 
 // ================================================================== Кейси й наліпки
 
+const tile = (name, href, { top = "", price, change, color } = {}) =>
+  `<a class="card tile" href="${href}">${photo(name, { size: "360fx270f", color })}<div class="tb">${top ? `<div class="tw">${top}</div>` : ""}<div class="tn">${esc(name)}</div><div class="tp"><span>${price}</span>${change ?? ""}</div></div></a>`;
+
 function pageCases(sub) {
-  const view = sub || "cases";
+  const view = sub === "stickers" ? "stickers" : "cases";
   app.innerHTML = head("Кейси й наліпки", "Що випадає з кейсів і скільки це коштує",
-    `<div class="seg"><a class="${view === "stickers" ? "" : "on"}" href="#/cases"><button class="${view === "stickers" ? "" : "on"}">Кейси</button></a><a href="#/cases/stickers"><button class="${view === "stickers" ? "on" : ""}">Наліпки</button></a></div>`) +
+    `<div class="seg"><a class="${view === "cases" ? "on" : ""}" href="#/cases">Кейси</a><a class="${view === "stickers" ? "on" : ""}" href="#/cases/stickers">Наліпки</a></div>`) +
     `<div id="body"></div>` + foot();
   const body = $("#body");
   if (view === "stickers") {
-    body.innerHTML = `<div class="card"><input class="input search" id="q" placeholder="Пошук наліпки: Katowice 2014, Holo, Crown…"></div><div class="card mt" style="padding:6px 6px 0" id="tbl"></div>`;
+    body.innerHTML = `<div class="card"><div class="row"><input class="input search" id="q" placeholder="Пошук наліпки: Katowice 2014, Holo, Crown…">${select("s-sort", SORTS.filter(s => !s[0].startsWith("c24")), store.get("st_sort", "best:desc"))}</div></div><div class="card flush mt" id="tbl"></div>`;
     const all = S.rows.filter(r => r.n.startsWith("Sticker |") && (r.best ?? r.ref));
+    const [k0, d0] = store.get("st_sort", "best:desc").split(":");
     const t = sortableTable($("#tbl"), all, [
       { key: "name", title: "Наліпка", l: true, sort: r => r.n, html: r => nameCell(r.n) },
       { key: "best", title: "Купити від", sort: r => r.best, html: r => priceCell(r.best, r.bestM) },
       { key: "c7", title: "7 днів", sort: r => r.c7, html: r => chg(r.c7) },
       { key: "c30", title: "30 днів", sort: r => r.c30, html: r => chg(r.c30) },
       { key: "spark", title: "Тренд", html: r => spark(r.sp) },
-    ], { sortKey: "best", rowHref: r => itemHref(r.n) });
+    ], { sortKey: k0, desc: d0 === "desc", rowHref: r => itemHref(r.n) });
+    $("#s-sort").onchange = () => { const v = $("#s-sort").value, [k, d] = v.split(":"); store.set("st_sort", v); t.setSort(k, d === "desc"); };
     $("#q").oninput = () => { const w = $("#q").value.toLowerCase().split(/\s+/).filter(Boolean); t.setRows(all.filter(r => w.every(x => r.low.includes(x)))); };
     return;
   }
   const cases = Object.entries(S.crates).map(([n, [items, rare]]) => ({ n, items, rare, r: S.byName.get(n) }))
     .filter(c => c.r).sort((a, b) => (b.n.endsWith(" Case") - a.n.endsWith(" Case")) || (b.r.best || 0) - (a.r.best || 0));
-  const open = decodeURIComponent((location.hash.split("?c=")[1] || ""));
+  let open = "";
+  try { open = decodeURIComponent(location.hash.split("?c=")[1] || ""); } catch { open = ""; }
   const sel = cases.find(c => c.n === open) || null;
   if (!sel) {
-    body.innerHTML = `<div class="tiles">${cases.map(c => `<a class="card tile" href="#/cases?c=${encodeURIComponent(c.n)}">${photo(c.n)}<div class="tw">${c.items.length} скінів${c.rare.length ? " + рідкісні" : ""}</div><div class="tn">${esc(c.n)}</div><div class="tp">${money(c.r.best ?? c.r.ref)} <span style="font-size:12.5px">${chg(c.r.c7)}</span></div></a>`).join("")}</div>`;
+    body.innerHTML = `<div class="card" style="margin-bottom:16px"><input class="input search" id="cq" placeholder="Пошук кейса: Kilowatt, Recoil, Revolution…" style="width:100%"></div><div class="tiles" id="ctiles"></div>`;
+    const draw = q => {
+      const w = q.toLowerCase().split(/\s+/).filter(Boolean);
+      $("#ctiles").innerHTML = cases.filter(c => w.every(x => c.n.toLowerCase().includes(x))).map(c =>
+        tile(c.n, `#/cases?c=${encodeURIComponent(c.n)}`, { top: `${c.items.length} скінів${c.rare.length ? " + ножі / рукавиці" : ""}`, price: money(c.r.best ?? c.r.ref), change: chg(c.r.c7), color: "#ff7a1a" })).join("");
+    };
+    $("#cq").oninput = () => draw($("#cq").value); draw("");
     return;
   }
   const minPrice = base => {
     let best = null;
-    for (const pre of ["", "StatTrak™ "]) for (const w of WEARS) { const r = S.byName.get(`${pre}${base} (${w})`); if (r?.best && !pre && (best == null || r.best < best)) best = r.best; }
+    for (const w of WEARS) { const r = S.byName.get(`${base} (${w})`); if (r?.best && (best == null || r.best < best)) best = r.best; }
     const plain = S.byName.get(base); if (plain?.best && (best == null || plain.best < best)) best = plain.best;
     return best;
   };
+  const anyName = base => WEARS.map(w => `${base} (${w})`).find(n => S.byName.has(n)) || base;
   const tableR = S.tables.rarities || [];
   const groups = {};
   for (const [base, ri] of sel.items) (groups[ri] ||= []).push(base);
-  const order = Object.keys(groups).sort((a, b) => a - b);
-  const contents = sel.items.reduce((s, [b]) => s, 0);
+  const order = Object.keys(groups).sort((a, b) => b - a);
   body.innerHTML = `<div class="row" style="margin-bottom:16px"><a class="btn" href="#/cases">← Усі кейси</a><a class="btn" href="${itemHref(sel.n)}">Графік ціни кейса</a></div>
-    <div class="card" style="display:flex;gap:20px;align-items:center;flex-wrap:wrap"><div style="width:200px">${photo(sel.n, { size: "256fx192f", big: true })}</div>
-      <div><h2 style="margin:0 0 6px">${esc(sel.n)}</h2><div class="pricebox" style="margin:0"><div><div class="lbl">Купити від</div><div class="big">${money(sel.r.best)}</div><div class="where">${MARKET_TITLES[sel.r.bestM] || ""}</div></div>
-      <div><div class="lbl">7 днів</div><div class="mid">${chg(sel.r.c7)}</div></div><div><div class="lbl">30 днів</div><div class="mid">${chg(sel.r.c30)}</div></div></div></div></div>
+    <div class="grid hero case" style="margin-bottom:8px"><div class="card photo-card">${photo(sel.n, { size: "512fx384f", big: true, color: "#ff7a1a" })}</div>
+      <div class="card"><h2 style="margin:0 0 16px;font-size:24px">${esc(sel.n)}</h2>
+        <div class="prices"><div><span class="lbl">Купити від</span><span class="big">${money(sel.r.best)}</span><span class="where">${esc(MARKET_TITLES[sel.r.bestM] || "")}</span></div>
+          <div><span class="lbl">7 днів</span><span class="mid">${chg(sel.r.c7)}</span></div><div><span class="lbl">30 днів</span><span class="mid">${chg(sel.r.c30)}</span></div></div>
+        <div class="facts mt"><div><div class="k">Скінів у кейсі</div><div class="v">${sel.items.length}</div></div><div><div class="k">Рідкісні (★)</div><div class="v">${sel.rare.length || "—"}</div></div></div></div></div>
     ${order.map(ri => {
       const [rn, color] = (tableR[ri] || "|#888").split("|");
-      return `<h3 class="mt" style="display:flex;gap:8px;align-items:center"><span class="dot" style="background:${color}"></span>${esc(RARITY_UA[rn] || rn)} <small class="muted">${groups[ri].length}</small></h3>
-        <div class="tiles">${groups[ri].map(base => { const p = minPrice(base); const href = itemHref(WEARS.map(w => `${base} (${w})`).find(n => S.byName.has(n)) || base);
-          return `<a class="card tile" href="${href}">${photo(WEARS.map(w => `${base} (${w})`).find(n => S.images[n]) || base, { color })}<div class="tn" style="margin-top:8px">${esc(base)}</div><div class="tp">${p ? "від " + money(p) : "—"}</div><div class="bar" style="background:${color}"></div></a>`; }).join("")}</div>`;
+      return `<h3 class="mt" style="display:flex;gap:10px;align-items:center;margin:26px 0 12px"><span class="dot" style="background:${color};width:9px;height:9px"></span>${esc(RARITY_UA[rn] || rn)} <small class="muted" style="font-weight:500">${groups[ri].length}</small></h3>
+        <div class="tiles">${groups[ri].map(base => { const p = minPrice(base); return tile(base, itemHref(anyName(base)), { price: p ? "від " + money(p) : "—", color }); }).join("")}</div>`;
     }).join("")}
-    ${sel.rare.length ? `<h3 class="mt">★ Рідкісні предмети <small class="muted">${sel.rare.length}</small></h3><div class="tiles">${sel.rare.slice(0, 60).map(([base]) => { const p = minPrice(base);
-      return `<a class="card tile" href="${itemHref(WEARS.map(w => `${base} (${w})`).find(n => S.byName.has(n)) || base)}">${photo(WEARS.map(w => `${base} (${w})`).find(n => S.images[n]) || base, { color: "#e4ae39" })}<div class="tn" style="margin-top:8px">${esc(base)}</div><div class="tp">${p ? "від " + money(p) : "—"}</div><div class="bar" style="background:#e4ae39"></div></a>`; }).join("")}</div>` : ""}`;
-  void contents;
+    ${sel.rare.length ? `<h3 style="margin:26px 0 12px">★ Рідкісні предмети <small class="muted" style="font-weight:500">${sel.rare.length}</small></h3><div class="tiles">${sel.rare.slice(0, 80).map(([base]) => { const p = minPrice(base);
+      return tile(base, itemHref(anyName(base)), { price: p ? "від " + money(p) : "—", color: "#e4ae39" }); }).join("")}</div>` : ""}`;
 }
-
-// ================================================================== Порівняння
 
 function compareAdd(name) {
   const list = store.get("compare", []).filter(n => n !== name);
@@ -747,27 +780,50 @@ function compareAdd(name) {
 
 async function pageCompare() {
   const list = store.get("compare", []).filter(n => S.byName.has(n));
-  app.innerHTML = head("Порівняння", `До ${MAX_COMPARE} скінів поруч`) +
-    `<div class="card"><input class="input search" id="c-add" placeholder="Додати скін до порівняння…"></div>
-     <div class="grid mt" id="cards" style="grid-template-columns:repeat(${Math.max(list.length, 1)},1fr)"></div>
-     <div class="card mt"><div class="row" style="margin-bottom:10px"><h3 style="margin:0">Зміна ціни, %</h3><div class="grow"></div>
-       <div class="seg" id="per"><button data-d="3">3 дні</button><button data-d="30">30 днів</button><button data-d="90">90 днів</button><button data-d="99999">Усе</button></div></div>
-       <div class="chart-box" id="chart"></div></div>` + foot();
+  app.innerHTML = head("Порівняння скінів", `Поставте до ${MAX_COMPARE} скінів поруч: ціни, зміни й графік в одному місці`) +
+    `<div class="card"><div class="row"><input class="input search" id="c-add" placeholder="${list.length >= MAX_COMPARE ? "Уже 3 скіни — новий замінить найстаріший" : "Додати скін до порівняння…"}">
+      ${list.length ? `<button class="btn ghost" id="c-clear">Очистити</button>` : ""}</div></div>
+     <div id="cmp" class="mt"></div>` + foot();
   autocomplete($("#c-add"), n => { compareAdd(n); route(); });
-  if (!list.length) { $("#cards").innerHTML = `<div class="card empty"><b>Нічого порівнювати</b>Додайте 2–3 скіни через пошук або кнопку «⇄ Порівняти» на сторінці скіна.</div>`; $("#chart").innerHTML = ""; return; }
-  const colors = [accent(), "#3ddc97", "#6ea8ff"];
-  $("#cards").innerHTML = list.map((n, k) => {
-    const r = S.byName.get(n), i = info(n);
-    return `<div class="card" style="border-top:3px solid ${colors[k]}"><div class="row"><div class="grow"></div><span class="x" data-del="${esc(n)}" style="cursor:pointer;color:var(--muted)">✕</span></div>
-      <a href="${itemHref(n)}" style="display:block;max-width:300px;margin:0 auto">${photo(n, { size: "256fx192f", big: true })}</a>
-      <h3 class="mt">${esc(n)}</h3>
-      <div class="info"><div class="k">Купити від</div><div class="v"><b>${money(r.best)}</b> <span class="muted">${MARKET_TITLES[r.bestM] || ""}</span></div>
-      <div class="k">Продати одразу</div><div class="v">${money(r.sell)}</div>
-      <div class="k">24 год / 7 днів</div><div class="v">${chg(r.c24)} / ${chg(r.c7)}</div>
-      <div class="k">30 днів</div><div class="v">${chg(r.c30)}</div>
-      <div class="k">Рідкість</div><div class="v">${esc(i.rarityUa || "—")}</div>
-      <div class="k">Різниця купівлі й продажу</div><div class="v">${r.best && r.sell ? pct((r.best / r.sell - 1) * 100) : "—"}</div></div></div>`;
-  }).join("");
+  $("#c-clear")?.addEventListener("click", () => { store.set("compare", []); route(); });
+  if (!list.length) {
+    $("#cmp").innerHTML = `<div class="steps">
+        <div class="step"><span class="n">1</span><div><b>Знайдіть скін</b><span>Почніть вводити назву в полі вище або натисніть «⇄ Порівняти» на сторінці скіна.</span></div></div>
+        <div class="step"><span class="n">2</span><div><b>Додайте ще 1–2</b><span>Наприклад, AK-47 Redline і M4A1-S Printstream, або один скін у різній якості.</span></div></div>
+        <div class="step"><span class="n">3</span><div><b>Дивіться різницю</b><span>Зелене — краще значення: дешевше купити, дорожче продати, сильніше росте.</span></div></div></div>
+      <div class="card empty"><b>Нічого порівнювати</b>Додайте перший скін через пошук.</div>`;
+    return;
+  }
+  const colors = [accent(), "#34d399", "#6ea8ff"];
+  const R = list.map(n => ({ n, r: S.byName.get(n), i: info(n) }));
+  const metrics = [
+    ["Купити від", x => x.r.best, "min", money],
+    ["Продати одразу", x => x.r.sell, "max", money],
+    ["Ринкова ціна", x => x.r.ref, null, money],
+    ["Зміна за 24 год", x => x.r.c24, "max", v => chg(v)],
+    ["Зміна за 7 днів", x => x.r.c7, "max", v => chg(v)],
+    ["Зміна за 30 днів", x => x.r.c30, "max", v => chg(v)],
+    ["Різниця купівлі й продажу", x => (x.r.best && x.r.sell ? (x.r.best / x.r.sell - 1) * 100 : null), "min", v => (v == null ? "—" : `${v.toFixed(1)}%`)],
+    ["Маркетів із пропозиціями", x => marketsCount(x.r), "max", v => v],
+    ["Рідкість", x => x.i.rarityUa, null, v => esc(v || "—")],
+  ];
+  const winner = (get, mode) => {
+    if (!mode || R.length < 2) return -1;
+    const vals = R.map(get);
+    if (vals.some(v => v == null)) return -1;
+    const best = mode === "min" ? Math.min(...vals) : Math.max(...vals);
+    return vals.filter(v => v === best).length === 1 ? vals.indexOf(best) : -1;
+  };
+  $("#cmp").innerHTML = `<div class="grid" style="grid-template-columns:repeat(${R.length},1fr)">${R.map((x, k) => `
+      <div class="card" style="border-top:3px solid ${colors[k]}"><div class="row" style="margin-bottom:10px"><span class="muted">Скін ${k + 1}</span><div style="flex:1"></div><button class="btn ghost sm" data-del="${esc(x.n)}">✕ Прибрати</button></div>
+        <a class="cmp-photo" href="${itemHref(x.n)}">${photo(x.n, { size: "512fx384f", big: true })}</a>
+        <h3 class="mt" style="margin-bottom:4px">${esc(x.n)}</h3><div class="muted">${[x.i.wearUa, x.i.typeUa].filter(Boolean).map(esc).join(" · ")}</div></div>`).join("")}</div>
+    <div class="card flush mt"><h3>Що краще <small>зеленим — краще значення</small></h3><div class="table-wrap"><table class="t cmp-table"><thead><tr><th class="l"></th>${R.map((x, k) => `<th><span class="dot" style="background:${colors[k]}"></span> Скін ${k + 1}</th>`).join("")}</tr></thead><tbody>
+      ${metrics.map(([t, get, mode, fmt]) => { const w = winner(get, mode); return `<tr><td class="l">${t}</td>${R.map((x, k) => `<td class="${k === w ? "win" : ""}"><b>${fmt(get(x))}</b>${k === w ? " ✓" : ""}</td>`).join("")}</tr>`; }).join("")}
+    </tbody></table></div></div>
+    <div class="card mt"><div class="chart-top"><h3 style="margin:0">Як змінювалась ціна, %</h3><div class="grow"></div>
+       <div class="seg" id="per"><button data-d="3">3 дні</button><button data-d="30">30 днів</button><button data-d="90">90 днів</button><button data-d="99999">Усе</button></div></div>
+       <div class="chart-box" id="chart"></div><div class="hint">Усі лінії починаються з 0%, щоб було видно, який скін росте швидше, навіть якщо ціни дуже різні.</div></div>`;
   $$("[data-del]").forEach(el => (el.onclick = () => { store.set("compare", store.get("compare", []).filter(n => n !== el.dataset.del)); route(); }));
   const hs = await Promise.all(list.map(n => history(n).catch(() => null)));
   let days = store.get("cmp_days", 30);
@@ -786,31 +842,52 @@ async function pageCompare() {
 // ================================================================== Калькулятори
 
 function pageTools(sub) {
-  const view = sub || "sell";
-  app.innerHTML = head("Калькулятори", "", `<div class="seg"><a href="#/tools/sell"><button class="${view === "sell" ? "on" : ""}">Продаж після комісій</button></a><a href="#/tools/tradeup"><button class="${view === "tradeup" ? "on" : ""}">Трейд-ап</button></a></div>`) + `<div id="body"></div>` + foot();
+  const view = sub === "tradeup" ? "tradeup" : "sell";
+  app.innerHTML = head("Калькулятори", view === "sell" ? "Де продати вигідніше і скільки реально отримаєте після комісії" : "Що може випасти з контракту обміну і чи вийде в плюс",
+    `<div class="seg"><a class="${view === "sell" ? "on" : ""}" href="#/tools/sell">Продаж після комісій</a><a class="${view === "tradeup" ? "on" : ""}" href="#/tools/tradeup">Трейд-ап (контракт)</a></div>`) + `<div id="body"></div>` + foot();
   if (view === "tradeup") return tradeupTool($("#body"));
-  const fees = { ...DEFAULT_FEES, ...store.get("fees", {}) };
-  $("#body").innerHTML = `<div class="grid two"><div class="card"><h3>Скільки отримаю на руки</h3>
-      <div class="row"><input class="input search" id="s-item" placeholder="Виберіть скін (підставить ціни маркетів)…"></div>
-      <div class="row mt"><span class="muted">або своя ціна, $</span><input class="input" id="s-price" type="number" min="0" step="0.01" style="width:140px"></div>
-      <div id="s-out" class="mt"></div></div>
+  const F = fees();
+  $("#body").innerHTML = `<div class="steps">
+      <div class="step"><span class="n">1</span><div><b>Виберіть скін</b><span>або введіть свою ціну, якщо хочете порахувати будь-яку суму.</span></div></div>
+      <div class="step"><span class="n">2</span><div><b>Порівняйте маркети</b><span>Сайт віднімає комісію кожного маркету й сортує від найвигіднішого.</span></div></div>
+      <div class="step"><span class="n">3</span><div><b>Виберіть спосіб</b><span>«Виставити» — дорожче, але треба чекати. «Одразу» — гроші зараз.</span></div></div></div>
+    <div class="grid chart-card"><div class="card"><h3>Скільки отримаю на руки</h3>
+      <div class="row"><input class="input search" id="s-item" placeholder="Виберіть скін…"><span class="muted">або</span><input class="input" id="s-price" type="number" min="0" step="0.01" placeholder="своя ціна, $" style="width:150px"></div>
+      <div id="s-pick" class="mt"></div><div id="s-out" class="mt"></div></div>
     <div class="card"><h3>Комісії маркетів <small>для продавця, можна змінити</small></h3>
-      <table class="t"><tbody>${Object.keys(DEFAULT_FEES).map(m => `<tr><td class="l">${MARKET_TITLES[m]}</td><td><input class="input" data-fee="${m}" type="number" min="0" max="50" step="0.5" style="width:90px;text-align:right" value="${(fees[m] * 100).toFixed(1)}"> %</td></tr>`).join("")}</tbody></table>
+      <table class="t fees"><tbody>${Object.keys(DEFAULT_FEES).map(m => `<tr><td class="l">${MARKET_TITLES[m]}</td><td><input class="input" data-fee="${m}" type="number" min="0" max="50" step="0.5" style="width:90px;height:34px;text-align:right" value="${(F[m] * 100).toFixed(1)}"> %</td></tr>`).join("")}</tbody></table>
       <div class="row mt"><button class="btn ghost" id="f-reset">Скинути до стандартних</button></div></div></div>`;
-  let item = null;
+  // одразу показуємо приклад: найдорожчий ваш скін або AK-47 | Redline
+  const mine = store.get("my", []).map(x => S.byName.get(x.name)).filter(r => r?.ref).sort((a, b) => b.ref - a.ref)[0];
+  let item = mine?.n || (S.byName.has("AK-47 | Redline (Field-Tested)") ? "AK-47 | Redline (Field-Tested)" : null);
+  if (item) $("#s-item").value = item;
   const calc = () => {
     const own = parseFloat($("#s-price").value);
     let rows;
-    if (!isNaN(own)) rows = Object.keys(DEFAULT_FEES).map(m => ({ market: m, price: own + .01, buy_order: null }));
-    else if (item) { const r = S.byName.get(item); rows = S.markets.map((m, i) => ({ market: m, price: r.p[i], buy_order: S.orderMarkets.includes(m) ? r.o[S.orderMarkets.indexOf(m)] : null })).filter(x => x.price || x.buy_order); }
-    else { $("#s-out").innerHTML = `<div class="muted">Виберіть скін або введіть ціну.</div>`; return; }
-    const opts = sellOptions(rows, fees, MARKET_TITLES);
-    $("#s-out").innerHTML = `<table class="t"><thead><tr><th class="l">Маркет</th><th>Комісія</th><th>Виставити → на руки</th><th>Одразу в ордер → на руки</th></tr></thead><tbody>
-      ${opts.map((o, k) => `<tr><td class="l">${k === 0 ? "🏆 " : ""}${o.title}</td><td class="muted">${(o.fee * 100).toFixed(1)}%</td><td>${money(o.list)} → <b class="up">${money(o.listNet)}</b></td><td>${o.instant ? `${money(o.instant)} → <b class="up">${money(o.instantNet)}</b>` : "—"}</td></tr>`).join("")}</tbody></table>`;
+    if (!isNaN(own) && own > 0) { rows = Object.keys(DEFAULT_FEES).map(m => ({ market: m, price: own + .01, buy_order: null })); $("#s-pick").innerHTML = ""; }
+    else if (item) {
+      const r = S.byName.get(item);
+      rows = S.markets.map((m, i) => ({ market: m, price: r.p[i], buy_order: orderOf(r, m) })).filter(x => x.price || x.buy_order);
+      $("#s-pick").innerHTML = `<div class="name" style="min-width:0">${photo(item)}<div><div class="nm">${esc(item)}</div><div class="sub2">купити від ${money(r.best)} · ринкова ${money(r.ref)}</div></div></div>`;
+    } else {
+      $("#s-pick").innerHTML = ""; $("#s-out").innerHTML = `<div class="empty" style="padding:30px 10px"><b>Виберіть скін або введіть ціну</b>Результат з'явиться тут.</div>`; return;
+    }
+    const opts = sellOptions(rows, F, MARKET_TITLES);
+    const best = opts[0];
+    $("#s-out").innerHTML = (best ? `<div class="note-bar" style="border-color:rgba(52,211,153,.3);background:rgba(52,211,153,.06)">🏆 Найвигідніше: <b>${esc(best.title)}</b> — отримаєте <b class="up">${money(best.best)}</b></div>` : "") +
+      `<div class="table-wrap"><table class="t"><thead><tr><th class="l">Маркет</th><th>Комісія</th><th>Виставити → на руки</th><th>Одразу в ордер → на руки</th></tr></thead><tbody>
+      ${opts.map((o, k) => `<tr><td class="l"><b>${esc(o.title)}</b></td><td class="muted">${(o.fee * 100).toFixed(1)}%</td>
+        <td><div class="net"><span class="from">${money(o.list)} →</span><b>${money(o.listNet)}</b></div></td>
+        <td>${o.instant ? `<div class="net"><span class="from">${money(o.instant)} →</span><b>${money(o.instantNet)}</b></div>` : `<span class="muted">немає ордерів</span>`}</td></tr>`).join("")}</tbody></table></div>`;
   };
   autocomplete($("#s-item"), n => { item = n; $("#s-price").value = ""; calc(); });
   $("#s-price").oninput = calc;
-  $$("[data-fee]").forEach(inp => (inp.oninput = () => { fees[inp.dataset.fee] = (parseFloat(inp.value) || 0) / 100; store.set("fees", Object.fromEntries(Object.entries(fees).filter(([k, v]) => v !== DEFAULT_FEES[k]))); calc(); }));
+  $$("[data-fee]").forEach(inp => (inp.oninput = () => {
+    const v = Math.min(50, Math.max(0, parseFloat(inp.value) || 0));
+    F[inp.dataset.fee] = v / 100;
+    store.set("fees", Object.fromEntries(Object.entries(F).filter(([k, x]) => x !== DEFAULT_FEES[k])));
+    calc();
+  }));
   $("#f-reset").onclick = () => { store.set("fees", {}); route(); };
   calc();
 }
@@ -832,12 +909,15 @@ function tradeupPool() {
 }
 
 function tradeupTool(body) {
-  const slots = store.get("tradeup", []);
-  body.innerHTML = `<div class="grid two"><div class="card"><h3>10 скінів у контракт <small>однієї рідкості</small></h3>
-      <div class="row"><input class="input search" id="t-add" placeholder="Додати скін (з якістю)…"></div>
-      <table class="t mt"><thead><tr><th class="l">Скін</th><th>Float</th><th>Ціна</th><th></th></tr></thead><tbody id="t-rows"></tbody></table>
-      <div class="row mt"><button class="btn ghost" id="t-clear">Очистити</button></div></div>
-    <div class="card" id="t-out"></div></div>`;
+  const slots = store.get("tradeup", []).filter(s => s && S.byName.has(s.name)).slice(0, 10);
+  body.innerHTML = `<div class="steps">
+      <div class="step"><span class="n">1</span><div><b>Додайте 10 скінів</b><span>Однієї рідкості, без ножів. Можна один скін і кнопку «×10».</span></div></div>
+      <div class="step"><span class="n">2</span><div><b>Вкажіть float</b><span>Число зношеності кожного скіна (є в інспекті гри). Ми підставили середнє.</span></div></div>
+      <div class="step"><span class="n">3</span><div><b>Дивіться результат</b><span>Що може випасти, з яким шансом, і чи окупиться контракт.</span></div></div></div>
+    <div class="card"><div class="row"><h3 style="margin:0">Контракт <small id="t-count"></small></h3><div style="flex:1"></div>
+      <div class="ac" style="max-width:460px"><input class="input search" id="t-add" placeholder="Додати скін (з якістю)…"></div><button class="btn ghost" id="t-clear">Очистити</button></div>
+      <div class="slot-grid mt" id="t-slots"></div></div>
+    <div class="card mt" id="t-out"></div>`;
   autocomplete($("#t-add"), n => {
     if (slots.length >= 10) { toast("Уже 10 скінів"); return; }
     const i = info(n), [a, b] = WEAR_FLOATS[i.wear] || [i.minF ?? 0, i.maxF ?? 1];
@@ -847,13 +927,18 @@ function tradeupTool(body) {
   const save = () => { store.set("tradeup", slots); render(); };
   $("#t-clear").onclick = () => { slots.length = 0; save(); };
   function render() {
-    $("#t-rows").innerHTML = slots.map((s, k) => `<tr><td class="l">${nameCell(s.name)}</td><td><input class="input" data-f="${k}" type="number" min="0" max="1" step="0.001" style="width:96px;text-align:right" value="${s.float}"></td>
-      <td>${money(S.byName.get(s.name)?.best)}</td><td><span class="x" data-dup="${k}" title="×10">×10</span> &nbsp; <span class="x" data-rm="${k}">✕</span></td></tr>`).join("") ||
-      `<tr><td colspan="4" class="l muted">Додайте скіни через пошук.</td></tr>`;
-    $$("[data-f]").forEach(inp => (inp.onchange = () => { slots[+inp.dataset.f].float = parseFloat(inp.value) || 0; save(); }));
+    $("#t-count").textContent = `${slots.length} з 10`;
+    $("#t-slots").innerHTML = Array.from({ length: 10 }, (_, k) => {
+      const s = slots[k];
+      if (!s) return `<div class="slot">Слот ${k + 1}<br>порожній</div>`;
+      return `<div class="slot full"><span class="rm" data-rm="${k}" title="Прибрати">✕</span>${photo(s.name)}<div class="sn">${esc(s.name)}</div>
+        <input class="input" data-f="${k}" type="number" min="0" max="1" step="0.001" value="${s.float}" title="Float">
+        <span class="muted" style="font-size:12px">${money(S.byName.get(s.name)?.best)}${slots.length < 10 ? ` · <a data-dup="${k}" style="color:var(--accent);cursor:pointer">×10</a>` : ""}</span></div>`;
+    }).join("");
+    $$("[data-f]").forEach(inp => (inp.onchange = () => { slots[+inp.dataset.f].float = Math.min(1, Math.max(0, parseFloat(inp.value) || 0)); save(); }));
     $$("[data-rm]").forEach(el => (el.onclick = () => { slots.splice(+el.dataset.rm, 1); save(); }));
     $$("[data-dup]").forEach(el => (el.onclick = () => { const s = slots[+el.dataset.dup]; while (slots.length < 10) slots.push({ ...s }); save(); }));
-    capAll(body);
+    if (!slots.length) { $("#t-out").innerHTML = `<div class="empty" style="padding:30px 10px"><b>Результат з'явиться тут</b>Додайте скіни в контракт через пошук.</div>`; return; }
     const pool = tradeupPool();
     const inputs = slots.map(s => { const i = info(s.name); return { base: i.base, collection: i.collection, rarity: i.rarity, float: s.float, minF: i.minF, maxF: i.maxF, price: S.byName.get(s.name)?.best, stattrak: i.stattrak }; });
     const outcomesBy = {};
@@ -862,16 +947,16 @@ function tradeupTool(body) {
       if (nr && pool[inp.collection]?.[nr]) outcomesBy[inp.collection] = [...pool[inp.collection][nr].values()];
     }
     const res = tradeup(inputs, outcomesBy, n => S.byName.get(n)?.best ?? null);
-    $("#t-out").innerHTML = `<h3>Результат</h3>${res.errors.map(e => `<div class="down">${esc(e)}</div>`).join("")}
-      <div class="grid kpis mt" style="grid-template-columns:repeat(3,1fr)">
-        <div><div class="cap muted">Вартість входу</div><div class="val" style="font-size:21px;font-weight:650">${money(res.cost)}</div></div>
-        <div><div class="cap muted">Очікуваний результат</div><div class="val" style="font-size:21px;font-weight:650">${money(res.expected)}</div></div>
-        <div><div class="cap muted">Шанс на прибуток</div><div class="val ${cls(res.profit)}" style="font-size:21px;font-weight:650">${(res.chanceProfit * 100 || 0).toFixed(0)}%</div></div></div>
-      <div class="muted">Середній прибуток: <b class="${cls(res.profit)}">${money(res.profit)}</b></div>
-      <table class="t mt"><thead><tr><th class="l">Можна отримати</th><th>Float</th><th>Шанс</th><th>Ціна</th></tr></thead><tbody>
-      ${res.outcomes.map(o => `<tr class="click" onclick="location.hash='${itemHref(o.name).replace(/'/g, "%27")}'"><td class="l">${nameCell(o.name)}</td><td>${o.float.toFixed(4)}</td><td>${(o.chance * 100).toFixed(1)}%</td><td class="${(o.price || 0) > res.cost ? "up" : ""}">${money(o.price)}</td></tr>`).join("")}</tbody></table>
-      <div class="hint mt">Правило з жовтня 2023: float результату залежить від середнього «відносного» float входів. Ціни — найдешевша пропозиція.</div>`;
-    capAll(body);
+    $("#t-out").innerHTML = `<h3>Результат</h3>${res.errors.map(e => `<div class="note-bar warn">${esc(e)}</div>`).join("")}
+      <div class="grid kpis" style="grid-template-columns:repeat(4,1fr)">
+        <div><div class="kpi"><div class="cap">Вартість входу</div><div class="val">${money(res.cost)}</div><div class="note">10 скінів за найнижчою ціною</div></div></div>
+        <div><div class="kpi"><div class="cap">Очікуваний результат</div><div class="val">${money(res.expected)}</div><div class="note">середнє з урахуванням шансів</div></div></div>
+        <div><div class="kpi"><div class="cap">Середній прибуток</div><div class="val ${cls(res.profit)}">${money(res.profit)}</div><div class="note">результат мінус вхід</div></div></div>
+        <div><div class="kpi"><div class="cap">Шанс на прибуток</div><div class="val ${cls(res.profit)}">${(res.chanceProfit * 100 || 0).toFixed(0)}%</div><div class="note">випаде дорожче за вхід</div></div></div></div>
+      ${res.outcomes.length ? `<div class="table-wrap"><table class="t"><thead><tr><th class="l">Може випасти</th><th>Float</th><th>Шанс</th><th>Ціна</th></tr></thead><tbody>
+      ${res.outcomes.map(o => `<tr class="click" data-href="${esc(itemHref(o.name))}"><td class="l">${nameCell(o.name)}</td><td>${o.float.toFixed(4)}</td><td><b>${(o.chance * 100).toFixed(1)}%</b></td><td class="${(o.price || 0) > res.cost ? "up" : ""}"><b>${money(o.price)}</b></td></tr>`).join("")}</tbody></table></div>` : ""}
+      <div class="hint mt">Правило з жовтня 2023: float результату залежить від середнього «відносного» float входів. Ціни — найдешевша пропозиція на маркетах.</div>`;
+    $$("#t-out tr[data-href]").forEach(tr => tr.addEventListener("click", () => (location.hash = tr.dataset.href)));
   }
   render();
 }
@@ -881,7 +966,7 @@ function tradeupTool(body) {
 function pageDeals() {
   const deals = store.get("deals", []);
   app.innerHTML = head("Угоди", "Покупки й продажі та прибуток по місяцях (метод FIFO)", `<button class="btn primary" id="b-add">+ Нова угода</button>`) +
-    `<div class="grid kpis" id="kpis"></div><div class="grid chart-card"><div class="card" style="padding:6px 6px 0" id="tbl"></div><div class="card" id="months"></div></div>` + foot();
+    `<div class="grid kpis" id="kpis"></div><div class="grid chart-card"><div class="card flush" id="tbl"></div><div class="card" id="months"></div></div>` + foot();
   $("#b-add").onclick = () => dealDialog(null, route);
   if (!deals.length) { $("#tbl").innerHTML = `<div class="empty"><b>Угод ще немає</b>Записуйте покупки й продажі — сайт порахує реальний прибуток.</div>`; $("#months").innerHTML = `<h3>По місяцях</h3><div class="muted">Порожньо.</div>`; return; }
   const res = fifoPnl(deals);

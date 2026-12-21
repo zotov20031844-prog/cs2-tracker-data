@@ -1,3 +1,6 @@
-import { profile, json } from "../../_steam.js";
-export const onRequestGet = ({ params, waitUntil }) =>
-  /^\d{17}$/.test(params.id) ? profile(params.id, { waitUntil }) : json({ error: "bad_id" }, 400);
+import { profile, json, validId, allowed } from "../../_steam.js";
+export async function onRequestGet({ params, request, env, waitUntil }) {
+  if (!validId(params.id)) return json({ error: "bad_id" }, 400);
+  if (!(await allowed(request, env, params.id))) return json({ error: "auth" }, 401);
+  return profile(params.id, { waitUntil });
+}

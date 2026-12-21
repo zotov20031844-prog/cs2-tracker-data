@@ -2,7 +2,8 @@
 // (гілка data репозиторію cs2-tracker-data), який оновлюється щогодини.
 
 const params = new URLSearchParams(location.search);
-export const DATA = params.get("data") ||
+// ?data=./шлях/ — лише відносний шлях (для локальних тестів), чужі адреси ігноруються.
+export const DATA = (/^\.\/[\w./-]*$/.test(params.get("data") || "") && params.get("data")) ||
   "https://raw.githubusercontent.com/zotov20031844-prog/cs2-tracker-data/data/";
 
 export const MARKET_TITLES = {

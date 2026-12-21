@@ -6,10 +6,55 @@ const STEAM_OPENID = "https://steamcommunity.com/openid/login";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 const sleep = ms => new Promise(ok => setTimeout(ok, ms));
 
+export const SECURITY_HEADERS = {
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "strict-origin-when-cross-origin",
+  "x-frame-options": "DENY",
+  "cross-origin-resource-policy": "same-origin",
+};
+
 export function json(data, status = 200, extra = {}) {
   return new Response(JSON.stringify(data), {
-    status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...extra },
+    status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...SECURITY_HEADERS, ...extra },
   });
+}
+
+// SteamID64 звичайного акаунта: 7656119xxxxxxxxxx
+export const validId = id => /^7656119\d{10}$/.test(String(id || ""));
+
+// ---------------------------------------------------------------- сесія (підписане HttpOnly-cookie)
+// Інвентар і профіль віддаємо лише тому, хто справді ввійшов через Steam у цьому браузері.
+const COOKIE = "cs2t_sess";
+const SESSION_DAYS = 30;
+const enc = new TextEncoder();
+async function hmac(secret, text) {
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(text)));
+  return btoa(String.fromCharCode(...sig)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function safeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+export async function makeSession(env, steamid) {
+  if (!env?.SESSION_SECRET) return null;
+  const exp = Math.floor(Date.now() / 1000) + SESSION_DAYS * 86400;
+  const body = `${steamid}.${exp}`;
+  return `${COOKIE}=${body}.${await hmac(env.SESSION_SECRET, body)}; Path=/; Max-Age=${SESSION_DAYS * 86400}; HttpOnly; Secure; SameSite=Lax`;
+}
+export const clearSession = () => `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
+/** Повертає SteamID з cookie, null — немає/підроблене; "open" — секрет не налаштований (режим без сесій). */
+export async function sessionId(request, env) {
+  if (!env?.SESSION_SECRET) return "open";
+  const m = (request.headers.get("cookie") || "").match(new RegExp(`(?:^|;\\s*)${COOKIE}=(\\d{17})\\.(\\d{9,11})\\.([\\w-]{43})`));
+  if (!m || +m[2] < Date.now() / 1000) return null;
+  return safeEqual(await hmac(env.SESSION_SECRET, `${m[1]}.${m[2]}`), m[3]) ? m[1] : null;
+}
+export async function allowed(request, env, id) {
+  const who = await sessionId(request, env);
+  return who === "open" || who === id;
 }
 
 // ---------------------------------------------------------------- вхід
@@ -26,19 +71,25 @@ export function steamRedirect(url) {
   return Response.redirect(`${STEAM_OPENID}?${p}`, 302);
 }
 
-export async function steamCallback(url) {
+export async function steamCallback(url, env) {
   const q = url.searchParams;
   const fail = reason => Response.redirect(`${url.origin}/#/my?login=${reason}`, 302);
   if (q.get("openid.mode") !== "id_res") return fail("cancel");
-  if (!(q.get("openid.return_to") || "").startsWith(`${url.origin}/auth/steam/callback`)) return fail("bad");
-  const claimed = (q.get("openid.claimed_id") || "").match(/^https:\/\/steamcommunity\.com\/openid\/id\/(\d{17})$/);
-  if (!claimed) return fail("bad");
+  if (q.get("openid.return_to") !== `${url.origin}/auth/steam/callback`) return fail("bad");
+  if (q.get("openid.op_endpoint") !== STEAM_OPENID) return fail("bad");
+  const claimed = (q.get("openid.claimed_id") || "").match(/^https:\/\/steamcommunity\.com\/openid\/id\/(7656119\d{10})$/);
+  if (!claimed || q.get("openid.identity") !== q.get("openid.claimed_id")) return fail("bad");
+  const signed = (q.get("openid.signed") || "").split(",");
+  for (const f of ["op_endpoint", "claimed_id", "identity", "return_to", "response_nonce", "assoc_handle"]) if (!signed.includes(f)) return fail("bad");
   const body = new URLSearchParams();
   for (const [k, v] of q) if (k.startsWith("openid.")) body.set(k, v);
   body.set("openid.mode", "check_authentication");
   const r = await fetch(STEAM_OPENID, { method: "POST", body, headers: { "content-type": "application/x-www-form-urlencoded", "user-agent": UA } });
-  if (!/is_valid\s*:\s*true/.test(await r.text())) return fail("bad");
-  return Response.redirect(`${url.origin}/#/login/${claimed[1]}`, 302);
+  if (!/(^|\n)is_valid\s*:\s*true/.test(await r.text())) return fail("bad");
+  const headers = new Headers({ location: `${url.origin}/#/login/${claimed[1]}`, "cache-control": "no-store", ...SECURITY_HEADERS });
+  const cookie = await makeSession(env, claimed[1]);
+  if (cookie) headers.append("set-cookie", cookie);
+  return new Response(null, { status: 302, headers });
 }
 
 // ---------------------------------------------------------------- кеш
@@ -107,6 +158,26 @@ async function inventoryNew(steamid) {
   return { items: counts };
 }
 
+// Офіційний Steam Web API (якщо власник сайту додав ключ STEAM_API_KEY у Cloudflare). Ключ бачить лише сервер.
+async function inventoryApi(steamid, key) {
+  const counts = {};
+  let start = null;
+  for (let page = 0; page < 10; page++) {
+    const q = new URLSearchParams({ key, steamid, appid: "730", contextid: "2", get_descriptions: "true", language: "english", count: "2000" });
+    if (start) q.set("start_assetid", start);
+    const r = await steamGet(`https://api.steampowered.com/IEconService/GetInventoryItemsWithDescriptions/v1/?${q}`, 3);
+    if (r.status === 403 || r.status === 401) return { error: "api_denied", status: r.status };
+    if (!r.ok) return { error: r.status === 429 ? "rate_limit" : "steam", status: r.status };
+    const data = (await r.json().catch(() => null))?.response;
+    if (!data) return { error: "steam" };
+    if (!data.assets && !data.total_inventory_count) return page ? { items: counts } : { error: "private" };
+    if (data.assets && data.descriptions) countNew(data, counts);
+    if (!data.more_items || !data.last_assetid) break;
+    start = data.last_assetid;
+  }
+  return { items: counts };
+}
+
 async function inventoryLegacy(steamid) {
   // стара адреса Steam — інколи відповідає, коли нова каже «зачекайте»
   const r = await steamGet(`https://steamcommunity.com/profiles/${steamid}/inventory/json/730/2?l=english`, 2);
@@ -122,9 +193,10 @@ async function inventoryLegacy(steamid) {
   return { items: counts };
 }
 
-export async function inventory(steamid, ctx) {
+export async function inventory(steamid, ctx, env = {}) {
   const fresh = await cached(`inventory/${steamid}`, 300, ctx, async () => {
-    let res = await inventoryNew(steamid);
+    let res = env.STEAM_API_KEY ? await inventoryApi(steamid, env.STEAM_API_KEY) : { error: "no_key" };
+    if (res.error && res.error !== "private") res = await inventoryNew(steamid);
     if (res.error && res.error !== "private") {
       const legacy = await inventoryLegacy(steamid);
       if (!legacy.error) res = legacy;
@@ -135,8 +207,8 @@ export async function inventory(steamid, ctx) {
   // запасна копія останнього вдалого інвентаря (на добу), якщо Steam тимчасово не відповідає
   const cache = caches.default, backup = new Request(`https://cache.cs2tracker/inventory-last/${steamid}`);
   if (fresh.items) {
-    ctx.waitUntil(cache.put(backup, new Response(JSON.stringify(fresh), { headers: { "cache-control": "public, max-age=86400" } })));
-    return json(fresh);
+    ctx.waitUntil(cache.put(backup, new Response(JSON.stringify(fresh), { headers: { "cache-control": "public, max-age=604800" } })));
+    return json({ steamid: fresh.steamid, items: fresh.items, ts: fresh.ts });
   }
   const old = await cache.match(backup);
   if (old && fresh.error !== "private") return json({ ...(await old.json()), stale: true });
