@@ -8,10 +8,14 @@
 import hashlib
 import os
 import threading
-from concurrent.futures import ThreadPoolExecutor
+import time
+from collections import OrderedDict, deque
+
+import requests
 
 from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+                           QRadialGradient)
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QSizePolicy, QStyle,
                                QStyledItemDelegate, QVBoxLayout, QWidget)
 
@@ -23,21 +27,37 @@ from ui.theme import BORDER, GREEN, MUTED, RED, SURFACE_2, TEXT, TEXT_2
 ICON_DIR = os.path.join(db.DATA_DIR, "icons")
 PHOTO_ROLE = Qt.UserRole + 20      # icon_url предмета
 SPARK_ROLE = Qt.UserRole + 21      # список цін для міні-графіка
+RARITY_ROLE = Qt.UserRole + 22     # колір рідкості предмета (#rrggbb) або None
+
+# Розміри картинок зі Steam: маленька — для таблиць, велика — для сторінки скіна
+SIZES = {"s": "128fx96f", "l": "512fx384f"}
 
 
-def icon_path(icon_url):
-    name = hashlib.sha1(icon_url.encode("utf-8")).hexdigest() + ".png"
-    return os.path.join(ICON_DIR, name)
+def icon_path(icon_url, size="s"):
+    """Файл картинки на диску. Старі файли (до версії 1.2, 256×192) — без суфікса."""
+    digest = hashlib.sha1(icon_url.encode("utf-8")).hexdigest()
+    return os.path.join(ICON_DIR, f"{digest}_{size}.png" if size else f"{digest}.png")
 
 
 # ---------------------------------------------------------------- картинки
 
 class IconCache(QObject):
-    """Один на всю програму. pixmap(url) повертає картинку або None (і ставить її в чергу)."""
+    """Один на всю програму: фото скінів з диска, а яких немає — докачуються у фоні.
 
-    loaded = Signal(str)
+    Чому швидко:
+    * усе, що вже скачано, лежить у data/icons і більше ніколи не качається;
+    * у таблицях використовується маленька картинка (128×96, ~10 КБ), а велика — лише на сторінці скіна;
+    * 10 потоків тримають з'єднання з сервером Steam відкритим (не відкривають нове на кожне фото);
+    * першими качаються ті фото, які видно на екрані зараз (останній запит — першим);
+    * у вільний час програма сама докачує фото ваших скінів і популярних скінів ринку;
+    * готові зменшені картинки тримаються в пам'яті, таблиця при прокручуванні їх не перераховує.
+    """
+
+    loaded = Signal(str)        # icon_url (сигнал завжди в головному потоці)
     _instance = None
-    MAX_IN_MEMORY = 4000
+    WORKERS = 10
+    MAX_SCALED = 6000           # скільки зменшених картинок тримати в пам'яті
+    RETRY_AFTER = 600           # невдале фото пробуємо ще раз через 10 хв
 
     @classmethod
     def instance(cls):
@@ -47,63 +67,185 @@ class IconCache(QObject):
 
     def __init__(self):
         super().__init__()
-        self.memory = {}
-        self.failed = set()
+        self.raw = OrderedDict()          # (url, size) -> QPixmap
+        self.scaled_cache = OrderedDict()  # (url, size, w, h, dpr, radius, color) -> QPixmap
+        self.failed = {}                  # (url, size) -> час невдачі
         self.pending = set()
-        self.lock = threading.Lock()
-        self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="icons")
+        self.urgent = deque()             # те, що видно на екрані (LIFO)
+        self.background = deque()         # попереднє завантаження (FIFO)
+        self.done = deque()               # готові (url, size) для головного потоку
+        self.cond = threading.Condition()
         self.stopped = False
+        self.local = threading.local()
+        os.makedirs(ICON_DIR, exist_ok=True)
+        self.threads = [threading.Thread(target=self._worker, name=f"icons-{i}", daemon=True)
+                        for i in range(self.WORKERS)]
+        for thread in self.threads:
+            thread.start()
+        self.timer = QTimer(self)
+        self.timer.setInterval(60)
+        self.timer.timeout.connect(self._flush)
+        self.timer.start()
 
-    def pixmap(self, icon_url):
+    # ---- для інтерфейсу (головний потік)
+
+    def pixmap(self, icon_url, size="s"):
+        """Картинка або None (тоді вона стає в чергу і прийде сигналом loaded)."""
         if not icon_url:
             return None
-        pix = self.memory.get(icon_url)
+        key = (icon_url, size)
+        pix = self.raw.get(key)
         if pix is not None:
+            self.raw.move_to_end(key)
             return pix
-        path = icon_path(icon_url)
+        path = icon_path(icon_url, size)
         if os.path.exists(path):
             pix = QPixmap(path)
             if not pix.isNull():
-                if len(self.memory) > self.MAX_IN_MEMORY:
-                    self.memory.clear()
-                self.memory[icon_url] = pix
+                self._remember_raw(key, pix)
                 return pix
-        self.request(icon_url)
+        legacy = icon_path(icon_url, None)          # фото, скачане старою версією (256×192)
+        if os.path.exists(legacy):
+            pix = QPixmap(legacy)
+            if not pix.isNull():
+                if size == "s":
+                    self._remember_raw(key, pix)    # для таблиць його достатньо
+                else:
+                    self.request(icon_url, size)    # велике — докачуємо, поки показуємо це
+                return pix
+        self.request(icon_url, size)
         return None
 
-    def request(self, icon_url):
-        with self.lock:
-            if self.stopped or icon_url in self.pending or icon_url in self.failed:
-                return
-            self.pending.add(icon_url)
-        self.pool.submit(self._download, icon_url)
+    def scaled(self, icon_url, width, height, dpr=1.0, size="s", radius=6, glow=None):
+        """Готова картинка для клітинки: плашка із заокругленими кутами + фото (+ світіння рідкості)."""
+        key = (icon_url, size, width, height, round(dpr, 2), radius, glow)
+        pix = self.scaled_cache.get(key)
+        if pix is not None:
+            self.scaled_cache.move_to_end(key)
+            return pix
+        raw = self.pixmap(icon_url, size) if icon_url else None
+        pix = rounded_photo(raw, width, height, radius, dpr=dpr, glow=glow)
+        if raw is not None:
+            self.scaled_cache[key] = pix
+            if len(self.scaled_cache) > self.MAX_SCALED:
+                self.scaled_cache.popitem(last=False)
+        return pix
 
-    def _download(self, icon_url):
-        content = steam.download_image(icon_url)
-        ok = False
-        if content:
-            try:
-                os.makedirs(ICON_DIR, exist_ok=True)
-                with open(icon_path(icon_url), "wb") as f:
-                    f.write(content)
-                ok = True
-            except OSError:
-                ok = False
-        with self.lock:
-            self.pending.discard(icon_url)
-            if not ok:
-                self.failed.add(icon_url)
-        if ok and not self.stopped:
-            self.loaded.emit(icon_url)
+    def request(self, icon_url, size="s", urgent=True):
+        key = (icon_url, size)
+        with self.cond:
+            if self.stopped or key in self.pending:
+                if urgent and key in self.pending:
+                    try:                      # знову видно на екрані — підняти в черзі
+                        self.urgent.remove(key)
+                        self.urgent.append(key)
+                    except ValueError:
+                        pass
+                return
+            failed_at = self.failed.get(key)
+            if failed_at and time.time() - failed_at < self.RETRY_AFTER:
+                return
+            self.pending.add(key)
+            (self.urgent if urgent else self.background).append(key)
+            self.cond.notify()
+
+    def prefetch(self, icon_urls, size="s"):
+        """Тихо докачати картинки наперед (тих, яких ще немає на диску)."""
+        urls = [u for u in dict.fromkeys(icon_urls) if u]
+        if not urls:
+            return
+
+        def check():
+            for url in urls:
+                if self.stopped:
+                    return
+                if not os.path.exists(icon_path(url, size)) and not (
+                        size == "s" and os.path.exists(icon_path(url, None))):
+                    self.request(url, size, urgent=False)
+        threading.Thread(target=check, name="icons-prefetch", daemon=True).start()
+
+    def queue_size(self):
+        with self.cond:
+            return len(self.pending)
 
     def shutdown(self):
-        self.stopped = True
-        self.pool.shutdown(wait=False, cancel_futures=True)
+        with self.cond:
+            self.stopped = True
+            self.urgent.clear()
+            self.background.clear()
+            self.cond.notify_all()
+
+    # ---- внутрішнє
+
+    def _remember_raw(self, key, pix):
+        self.raw[key] = pix
+        if len(self.raw) > self.MAX_SCALED:
+            self.raw.popitem(last=False)
+
+    def _session(self):
+        session = getattr(self.local, "session", None)
+        if session is None:
+            session = requests.Session()
+            session.headers.update(steam.HEADERS)
+            adapter = requests.adapters.HTTPAdapter(pool_connections=2, pool_maxsize=2, max_retries=1)
+            session.mount("https://", adapter)
+            self.local.session = session
+        return session
+
+    def _worker(self):
+        while True:
+            with self.cond:
+                while not self.stopped and not self.urgent and not self.background:
+                    self.cond.wait()
+                if self.stopped:
+                    return
+                key = self.urgent.pop() if self.urgent else self.background.popleft()
+            url, size = key
+            ok = False
+            path = icon_path(url, size)
+            try:
+                if os.path.exists(path):
+                    ok = True
+                else:
+                    response = self._session().get(steam.image_url(url, SIZES[size]), timeout=20)
+                    if response.status_code != 200 or not response.content:
+                        # запасний варіант — розмір, який точно працював у версії 1.1
+                        response = self._session().get(steam.image_url(url), timeout=20)
+                    if response.status_code == 200 and response.content:
+                        tmp = path + ".part"
+                        with open(tmp, "wb") as f:
+                            f.write(response.content)
+                        os.replace(tmp, path)
+                        ok = True
+            except (requests.exceptions.RequestException, OSError):
+                ok = False
+            with self.cond:
+                self.pending.discard(key)
+                if ok:
+                    self.failed.pop(key, None)
+                    self.done.append(key)
+                else:
+                    self.failed[key] = time.time()
+
+    def _flush(self):
+        """Головний потік: повідомити інтерфейс про скачані картинки (пачкою, без «бурі» перемальовок)."""
+        with self.cond:
+            if not self.done:
+                return
+            ready = list(self.done)
+            self.done.clear()
+        for url, size in ready:
+            self.raw.pop((url, size), None)
+            for key in [k for k in self.scaled_cache if k[0] == url]:
+                del self.scaled_cache[key]
+        for url in dict.fromkeys(u for u, _ in ready):
+            self.loaded.emit(url)
 
 
-def rounded_photo(pix, width, height, radius=6):
-    """Фото на темній плашці із заокругленими кутами (як у макеті)."""
-    canvas = QPixmap(width, height)
+def rounded_photo(pix, width, height, radius=6, dpr=1.0, glow=None):
+    """Фото на темній плашці із заокругленими кутами; glow — колір рідкості (м'яке світіння знизу)."""
+    canvas = QPixmap(int(width * dpr), int(height * dpr))
+    canvas.setDevicePixelRatio(dpr)
     canvas.fill(Qt.transparent)
     p = QPainter(canvas)
     p.setRenderHint(QPainter.Antialiasing)
@@ -111,16 +253,35 @@ def rounded_photo(pix, width, height, radius=6):
     path = QPainterPath()
     path.addRoundedRect(QRectF(0, 0, width, height), radius, radius)
     p.fillPath(path, QColor(SURFACE_2))
+    if glow:
+        color = QColor(glow)
+        gradient = QRadialGradient(QPointF(width / 2, height * 1.05), max(width, height) * 0.75)
+        inner = QColor(color)
+        inner.setAlpha(95)
+        outer = QColor(color)
+        outer.setAlpha(0)
+        gradient.setColorAt(0, inner)
+        gradient.setColorAt(1, outer)
+        p.fillPath(path, gradient)
+        p.save()
+        p.setClipPath(path)
+        p.fillRect(QRectF(0, height - 3, width, 3), color)
+        p.restore()
     if pix is not None and not pix.isNull():
-        scaled = pix.scaled(int(width * 0.92), int(height * 0.92), Qt.KeepAspectRatio,
-                            Qt.SmoothTransformation)
-        p.drawPixmap(int((width - scaled.width()) / 2), int((height - scaled.height()) / 2), scaled)
+        target_w, target_h = int(width * 0.92 * dpr), int(height * 0.92 * dpr)
+        scaled = pix.scaled(target_w, target_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        scaled.setDevicePixelRatio(dpr)
+        sw, sh = scaled.width() / dpr, scaled.height() / dpr
+        p.drawPixmap(QPointF((width - sw) / 2, (height - sh) / 2), scaled)
     p.end()
     return canvas
 
 
 class PhotoDelegate(QStyledItemDelegate):
-    """Клітинка з фото предмета (icon_url береться з PHOTO_ROLE)."""
+    """Клітинка з фото предмета (icon_url — PHOTO_ROLE, колір рідкості — RARITY_ROLE).
+
+    Готова зменшена картинка береться з пам'яті, тому прокручування не гальмує.
+    """
 
     def __init__(self, parent=None, size=QSize(64, 46)):
         super().__init__(parent)
@@ -132,25 +293,92 @@ class PhotoDelegate(QStyledItemDelegate):
         option.icon = option.icon.__class__()
         option.widget.style().drawControl(QStyle.CE_ItemViewItem, option, painter, option.widget)
         url = index.data(PHOTO_ROLE)
-        pix = IconCache.instance().pixmap(url) if url else None
+        glow = index.data(RARITY_ROLE)
         w, h = self.size.width(), self.size.height()
+        dpr = painter.device().devicePixelRatioF() if painter.device() else 1.0
+        pix = IconCache.instance().scaled(url, w, h, dpr, "s", 6, glow)
         r = option.rect
-        x = r.x() + (r.width() - w) // 2
-        y = r.y() + (r.height() - h) // 2
-        painter.save()
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setRenderHint(QPainter.SmoothPixmapTransform)
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(x, y, w, h), 6, 6)
-        painter.fillPath(path, QColor(SURFACE_2))
-        if pix is not None:
-            scaled = pix.scaled(int(w * 0.94), int(h * 0.94), Qt.KeepAspectRatio,
-                                Qt.SmoothTransformation)
-            painter.drawPixmap(x + (w - scaled.width()) // 2, y + (h - scaled.height()) // 2, scaled)
-        painter.restore()
+        painter.drawPixmap(r.x() + (r.width() - w) // 2, r.y() + (r.height() - h) // 2, pix)
 
     def sizeHint(self, option, index):
         return QSize(self.size.width() + 12, self.size.height() + 8)
+
+
+class NameDelegate(QStyledItemDelegate):
+    """Назва скіна у два рядки, як на маркетах:
+    верхній — модель (★ / StatTrak™ кольором), нижній — якість і рідкість кольором рідкості."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.cache = {}
+
+    def parts(self, text):
+        meta_id = id(db.load_meta())          # опис скінів оновився — старі підписи вже не актуальні
+        if meta_id != getattr(self, "meta_id", None):
+            self.cache.clear()
+            self.meta_id = meta_id
+        found = self.cache.get(text)
+        if found is None:
+            star, prefix, base, wear = db.split_name(text)
+            meta = db.get_item_meta(text)
+            bits = []
+            if wear:
+                bits.append(db.WEAR_UA.get(wear, wear))
+            if meta.get("rarity_ua"):
+                bits.append(meta["rarity_ua"])
+            found = (star + base, prefix.strip(), " · ".join(bits), meta.get("rarity_color"))
+            if len(self.cache) > 20000:
+                self.cache.clear()
+            self.cache[text] = found
+        return found
+
+    def paint(self, painter, option, index):
+        self.initStyleOption(option, index)
+        text = option.text
+        option.text = ""
+        option.widget.style().drawControl(QStyle.CE_ItemViewItem, option, painter, option.widget)
+        if not text:
+            return
+        title, prefix, sub, color = self.parts(text)
+        r = option.rect.adjusted(8, 0, -6, 0)
+        fg = option.palette.text().color() if not index.data(Qt.ForegroundRole) else \
+            index.data(Qt.ForegroundRole).color()
+        painter.save()
+        font = QFont(option.font)
+        font.setWeight(QFont.DemiBold)
+        metrics = QFontMetrics(font)
+        top_h = metrics.height()
+        sub_font = QFont(option.font)
+        sub_font.setPointSizeF(option.font.pointSizeF() * 0.86)
+        sub_metrics = QFontMetrics(sub_font)
+        total = top_h + (sub_metrics.height() if sub else 0)
+        y = r.y() + (r.height() - total) / 2
+        x = r.x()
+        if prefix:
+            painter.setFont(font)
+            painter.setPen(QColor("#cf6a32" if prefix.startswith("StatTrak") else "#d9b84a"))
+            label = prefix + " "
+            painter.drawText(QRectF(x, y, r.width(), top_h), Qt.AlignLeft | Qt.AlignVCenter, label)
+            x += metrics.horizontalAdvance(label)
+        painter.setFont(font)
+        painter.setPen(fg)
+        painter.drawText(QRectF(x, y, r.right() - x, top_h), Qt.AlignLeft | Qt.AlignVCenter,
+                         metrics.elidedText(title, Qt.ElideRight, int(r.right() - x)))
+        if sub:
+            painter.setFont(sub_font)
+            sx = r.x()
+            if color:                       # кольорова крапка рідкості (сам текст — спокійний)
+                dot = sub_metrics.height() * 0.42
+                painter.setRenderHint(QPainter.Antialiasing)
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(color))
+                painter.drawEllipse(QRectF(sx, y + top_h + (sub_metrics.height() - dot) / 2, dot, dot))
+                sx += dot + 6
+            painter.setPen(QColor(MUTED))
+            painter.drawText(QRectF(sx, y + top_h, r.right() - sx, sub_metrics.height()),
+                             Qt.AlignLeft | Qt.AlignVCenter,
+                             sub_metrics.elidedText(sub, Qt.ElideRight, int(r.right() - sx)))
+        painter.restore()
 
 
 # ---------------------------------------------------------------- міні-графіки
@@ -301,8 +529,9 @@ class SellPanel(QFrame):
             self._set_photo()
 
     def _set_photo(self):
-        pix = IconCache.instance().pixmap(self.icon_url)
-        self.photo.setPixmap(rounded_photo(pix, 58, 42))
+        dpr = self.devicePixelRatioF()
+        self.photo.setPixmap(IconCache.instance().scaled(self.icon_url, 58, 42, dpr, "s", 6,
+                                                         db.rarity_color(self.name)))
 
     def show_item(self, name, icon_url=None):
         self.name = name
@@ -420,9 +649,9 @@ class ItemPanel(QFrame):
             self._set_photo()
 
     def _set_photo(self):
-        width = max(self.photo.width(), 300)
-        pix = IconCache.instance().pixmap(self.icon_url) if self.icon_url else None
-        self.photo.setPixmap(rounded_photo(pix, min(width, 356), 150, 8))
+        width = min(max(self.photo.width(), 300), 356)
+        self.photo.setPixmap(IconCache.instance().scaled(
+            self.icon_url, width, 150, self.devicePixelRatioF(), "l", 10, db.rarity_color(self.name)))
 
     def show_row(self, row, market):
         self.name = row["market_hash_name"]

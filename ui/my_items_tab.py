@@ -19,8 +19,8 @@ from api import steam, steam_session
 from ui.chart_window import show_chart
 from api import ext_history, steam_history
 from ui.theme import GREEN, JUNK, MUTED, PORTFOLIO_LINE, RED, fill_brush, style_plot
-from ui.widgets import (PHOTO_ROLE, SPARK_ROLE, IconCache, PhotoDelegate, SellPanel,
-                        SparklineDelegate)
+from ui.widgets import (NameDelegate, PHOTO_ROLE, RARITY_ROLE, SPARK_ROLE, IconCache, PhotoDelegate, SellPanel,
+                        SparklineDelegate, schedule_once)
 
 ICON_DIR = os.path.join(db.DATA_DIR, "icons")
 ICON_SIZE = 46
@@ -271,7 +271,8 @@ class MyItemsTab(QWidget):
         self.held_worker = None
         self.filling = False
         self.sparks = {}
-        IconCache.instance().loaded.connect(lambda _url: self.table.viewport().update())
+        IconCache.instance().loaded.connect(lambda _url: schedule_once(
+            self, "_icon_timer", 80, self.table.viewport().update))
 
         # ---- SteamID
         self.steam_input = QLineEdit(db.get_setting(KEY_STEAM_ID, ""))
@@ -348,6 +349,7 @@ class MyItemsTab(QWidget):
         header.setSectionResizeMode(COL_ICON, QHeaderView.Fixed)
         self.table.setColumnWidth(COL_ICON, 80)
         self.table.setItemDelegateForColumn(COL_ICON, PhotoDelegate(self.table))
+        self.table.setItemDelegateForColumn(COL_NAME, NameDelegate(self.table))
         self.table.setItemDelegateForColumn(COL_TREND, SparklineDelegate(self.table))
         for col in range(COL_SOURCE, len(HEADERS)):
             self.table.setColumnWidth(col, 100)
@@ -458,6 +460,10 @@ class MyItemsTab(QWidget):
         self.sparks = db.get_sparklines([it["market_hash_name"] for it in items], market)
         self.table.horizontalHeaderItem(COL_PRICE).setText(f"Ціна ({db.MARKETS[market]})")
         self.fill_table(items)
+        # фото моїх скінів — маленькі для таблиці й великі для сторінки скіна, наперед у фоні
+        icons = [it.get("icon_url") for it in items]
+        IconCache.instance().prefetch(icons, "s")
+        IconCache.instance().prefetch(icons, "l")
         self.on_selection_changed()
         self.start_held_worker()
         self.fill_summary(db.get_portfolio_summary(items))
@@ -537,6 +543,7 @@ class MyItemsTab(QWidget):
         for r, it in enumerate(items):
             icon_item = make_item("", None, align_right=False)
             icon_item.setData(PHOTO_ROLE, it.get("icon_url"))
+            icon_item.setData(RARITY_ROLE, db.rarity_color(it["market_hash_name"]))
             self.table.setItem(r, COL_ICON, icon_item)
 
             name = make_item(it["market_hash_name"], it["market_hash_name"].lower(), align_right=False)

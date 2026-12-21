@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 
 INVENTORY_URL = "https://steamcommunity.com/inventory/{steamid}/730/2"
-IMAGE_URL = "https://community.cloudflare.steamstatic.com/economy/image/{icon_url}/256fx192f"
+IMAGE_URL = "https://community.cloudflare.steamstatic.com/economy/image/{icon_url}/{size}"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) CS2-Skin-Tracker/1.0",
     "Accept-Language": "en-US,en;q=0.9",
@@ -259,9 +259,9 @@ def acquired_hint(desc):
     return None
 
 
-def image_url(icon_url):
-    """Повна адреса картинки предмета."""
-    return IMAGE_URL.format(icon_url=icon_url)
+def image_url(icon_url, size="256fx192f"):
+    """Повна адреса картинки предмета (size — розмір у форматі Steam, напр. 128fx96f)."""
+    return IMAGE_URL.format(icon_url=icon_url, size=size)
 
 
 def download_image(icon_url):

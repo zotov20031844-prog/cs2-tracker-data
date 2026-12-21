@@ -66,7 +66,7 @@ QLabel#PageTitle {{ font-size: 18pt; font-weight: 600; }}
 QLabel#PageSub {{ color: {MUTED}; }}
 
 /* ---- картки */
-QFrame#Card {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 8px; }}
+QFrame#Card {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 10px; }}
 QLabel#CardCaption {{ color: {MUTED}; font-size: 8.5pt; letter-spacing: 0.5px; }}
 QLabel#CardValue {{ font-family: "{MONO_FAMILY}"; font-size: 17pt; font-weight: 600; }}
 QLabel#CardNote {{ color: {MUTED}; font-size: 9pt; }}

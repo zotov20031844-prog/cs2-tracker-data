@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QHB
 import currency
 import db
 from ui.chart_window import show_chart
-from ui.widgets import (PHOTO_ROLE, SPARK_ROLE, IconCache, ItemPanel, PhotoDelegate, SellPanel,
+from ui.widgets import (NameDelegate, PHOTO_ROLE, RARITY_ROLE, SPARK_ROLE, IconCache, ItemPanel, PhotoDelegate, SellPanel,
                         SparklineDelegate, schedule_once)
 from ui.theme import GREEN, MUTED, RED
 
@@ -128,7 +128,11 @@ class MarketModel(QAbstractTableModel):
         row = self.rows[index.row()]
         _, key, kind = COLUMNS[index.column()]
         if kind == "photo":
-            return row.get("icon_url") if role == PHOTO_ROLE else None
+            if role == PHOTO_ROLE:
+                return row.get("icon_url")
+            if role == RARITY_ROLE:
+                return row.get("rarity")
+            return None
         if kind == "spark":
             if role == SPARK_ROLE:
                 name = row["market_hash_name"]
@@ -294,6 +298,7 @@ class MarketTab(QWidget):
         self.table.verticalHeader().setDefaultSectionSize(48)
         self.table.setShowGrid(False)
         self.table.setItemDelegateForColumn(COL_PHOTO, PhotoDelegate(self.table, QSize(56, 40)))
+        self.table.setItemDelegateForColumn(COL_NAME, NameDelegate(self.table))
         self.table.setItemDelegateForColumn(COL_TREND, SparklineDelegate(self.table))
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(COL_NAME, QHeaderView.Stretch)
@@ -306,7 +311,8 @@ class MarketTab(QWidget):
         for col in (4, 5, 6, COL_VOLUME, COL_OFFERS):
             self.table.setColumnWidth(col, 92)
         self.table.setColumnHidden(COL_TYPE, True)    # тип є у фільтрі і в панелі праворуч
-        IconCache.instance().loaded.connect(lambda _url: self.table.viewport().update())
+        IconCache.instance().loaded.connect(lambda _url: schedule_once(
+            self, "_icon_timer", 80, self.table.viewport().update))
         self.table.doubleClicked.connect(self.open_item)
 
         # ---- нижній рядок
@@ -387,7 +393,12 @@ class MarketTab(QWidget):
         icons = db.get_icon_urls()
         for r in rows:
             r["icon_url"] = icons.get(r["market_hash_name"])
+            r["rarity"] = db.rarity_color(r["market_hash_name"])
         self.model.set_rows(rows)
+        # Фото найпопулярніших скінів — наперед, у фоні (щоб при прокручуванні вони вже були)
+        liquid = sorted((r for r in rows if r.get("icon_url") and (r.get("price") or 0) >= 0.3),
+                        key=lambda r: -((r.get("volume_24h") or 0) * 20 + (r.get("quantity") or 0)))
+        IconCache.instance().prefetch([r["icon_url"] for r in liquid[:2500]])
         header = self.table.horizontalHeader()
         if csgo and header.sortIndicatorSection() == COL_VOLUME:
             header.setSortIndicator(COL_OFFERS, Qt.DescendingOrder)

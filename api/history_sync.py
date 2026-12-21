@@ -28,7 +28,7 @@ RAW_URL = "https://raw.githubusercontent.com/{repo}/data/{path}"
 TIMEOUT = 60
 
 
-IMAGES_FILE = os.path.join(db.DATA_DIR, "images.json.gz")
+IMAGES_FILE = db.IMAGES_FILE
 IMAGES_TS_KEY = "images_ts"
 IMAGES_IMPORT_KEY = "images_last_import"
 IMAGES_IMPORT_EVERY = 6 * 3600
@@ -131,6 +131,7 @@ def sync_images(repo, index, log=print):
         with open(IMAGES_FILE, "wb") as f:
             f.write(content)
         db.set_setting(IMAGES_TS_KEY, remote_ts)
+        db.load_meta(force=True)          # новий опис предметів (рідкість, колекції…)
         fresh = True
     last = float(db.get_setting(IMAGES_IMPORT_KEY) or 0)
     if not os.path.exists(IMAGES_FILE) or (not fresh and time.time() - last < IMAGES_IMPORT_EVERY):

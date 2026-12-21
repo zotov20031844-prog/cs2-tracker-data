@@ -11,6 +11,7 @@
     найвищий ордер на купівлю, тобто скільки дадуть, якщо продати предмет миттєво.
 """
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -981,6 +982,190 @@ def image_key(name, images):
         if f"{base} ({wear})" in images:
             return images[f"{base} ({wear})"]
     return images.get(base)
+
+
+# ---------------------------------------------------------------- опис предметів (рідкість, колекція…)
+
+IMAGES_FILE = os.path.join(DATA_DIR, "images.json.gz")   # з GitHub-збирача: картинки + опис
+WEARS = ("Factory New", "Minimal Wear", "Field-Tested", "Well-Worn", "Battle-Scarred")
+WEAR_UA = {"Factory New": "Прямо з заводу", "Minimal Wear": "Після мін. використання",
+           "Field-Tested": "Після польових", "Well-Worn": "Поношене", "Battle-Scarred": "Закалене в боях"}
+WEAR_SHORT = {"Factory New": "FN", "Minimal Wear": "MW", "Field-Tested": "FT", "Well-Worn": "WW",
+              "Battle-Scarred": "BS"}
+WEAR_FLOATS = {"Factory New": (0.0, 0.07), "Minimal Wear": (0.07, 0.15), "Field-Tested": (0.15, 0.38),
+               "Well-Worn": (0.38, 0.45), "Battle-Scarred": (0.45, 1.0)}
+RARITY_UA = {
+    "Consumer Grade": "Ширвжиток", "Industrial Grade": "Промислова", "Mil-Spec Grade": "Армійська",
+    "Restricted": "Заборонена", "Classified": "Засекречена", "Covert": "Таємна",
+    "Contraband": "Контрабанда", "Extraordinary": "Надзвичайна", "Base Grade": "Базова",
+    "High Grade": "Висока", "Remarkable": "Чудова", "Exotic": "Екзотична", "Default": "Звичайна",
+    "Distinguished": "Відзначена", "Exceptional": "Виняткова", "Superior": "Чудова", "Master": "Майстерна",
+}
+TYPE_UA = {
+    "Pistols": "Пістолет", "Rifles": "Гвинтівка", "SMGs": "Пістолет-кулемет", "Heavy": "Важка зброя",
+    "Knives": "Ніж", "Gloves": "Рукавички", "Sticker": "Наліпка", "Container": "Кейс / капсула",
+    "Agent": "Агент", "Charm": "Брелок", "Graffiti": "Графіті", "Collectible": "Колекційний",
+    "Music Kit": "Набір музики", "Patch": "Нашивка", "Key": "Ключ", "Souvenir Highlight": "Хайлайт",
+    "Equipment": "Спорядження",
+}
+_META = None
+_META_LOCK = __import__("threading").Lock()
+_WEAR_RE = re.compile(r" \((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$")
+
+
+def load_meta(force=False):
+    """Опис предметів з images.json.gz (кешується в пам'яті; ~0.2 с при першому виклику)."""
+    global _META
+    with _META_LOCK:
+        if _META is not None and not force:
+            return _META
+        meta = {"items": {}, "rarities": [], "types": [], "weapons": [], "collections": []}
+        try:
+            import gzip
+            import json
+            with gzip.open(IMAGES_FILE, "rt", encoding="utf-8") as f:
+                payload = json.load(f)
+            for key in meta:
+                if key == "items":
+                    meta["items"] = payload.get("meta") or {}
+                else:
+                    meta[key] = payload.get(key) or []
+        except (OSError, ValueError):
+            pass
+        _META = meta
+        return meta
+
+
+def _meta_row(name):
+    items = load_meta()["items"]
+    row = items.get(name)
+    if row is None:
+        simple = name.replace("StatTrak™ ", "").replace("Souvenir ", "")
+        row = items.get(simple)
+        if row is None:
+            simple = re.sub(r" Phase \d| (Ruby|Sapphire|Black Pearl|Emerald)(?= \()", "", simple)
+            row = items.get(simple)
+            if row is None:
+                base = _WEAR_RE.sub("", simple)
+                row = next((items[f"{base} ({w})"] for w in WEARS if f"{base} ({w})" in items),
+                           items.get(base))
+    return row
+
+
+def _table(key, index):
+    values = load_meta()[key]
+    return values[index] if index is not None and 0 <= index < len(values) else None
+
+
+def rarity_color(name):
+    """Колір рідкості предмета (#rrggbb) або None."""
+    if not name:
+        return None
+    row = _meta_row(name)
+    rarity = _table("rarities", row[0]) if row else None
+    return rarity.split("|", 1)[1] if rarity and "|" in rarity else None
+
+
+def rarity_colors(names):
+    """Назва -> колір рідкості (для таблиць)."""
+    result = {}
+    for name in names:
+        color = rarity_color(name)
+        if color:
+            result[name] = color
+    return result
+
+
+def split_name(name):
+    """('StatTrak™ ' / 'Souvenir ' / '★ StatTrak™ ' / '', назва без префікса і зносу, знос або None)."""
+    prefix = ""
+    rest = name
+    star = rest.startswith("★ ")
+    if star:
+        rest = rest[2:]
+    for p in ("StatTrak™ ", "Souvenir "):
+        if rest.startswith(p):
+            prefix = p
+            rest = rest[len(p):]
+    match = _WEAR_RE.search(rest)
+    wear = match.group(1) if match else None
+    base = _WEAR_RE.sub("", rest)
+    return ("★ " if star else ""), prefix, base, wear
+
+
+def get_item_meta(name):
+    """Опис предмета українською: рідкість, колір, тип, зброя, колекція, float, знос, StatTrak/Souvenir."""
+    star, prefix, base, wear = split_name(name)
+    row = _meta_row(name)
+    info = {"wear": wear, "wear_ua": WEAR_UA.get(wear), "stattrak": prefix == "StatTrak™ ",
+            "souvenir": prefix == "Souvenir ", "rarity": None, "rarity_ua": None, "rarity_color": None,
+            "type": None, "type_ua": None, "weapon": None, "collection": None,
+            "min_float": None, "max_float": None}
+    if row:
+        rarity = _table("rarities", row[0])
+        if rarity and "|" in rarity:
+            info["rarity"], info["rarity_color"] = rarity.split("|", 1)
+            info["rarity_ua"] = RARITY_UA.get(info["rarity"], info["rarity"])
+        info["type"] = _table("types", row[1])
+        info["type_ua"] = TYPE_UA.get(info["type"], info["type"])
+        info["weapon"] = _table("weapons", row[2])
+        info["min_float"], info["max_float"] = row[3], row[4]
+        info["collection"] = _table("collections", row[5])
+    return info
+
+
+def _best_prices(conn, names):
+    """Назва -> (найнижча ціна купівлі серед усіх маркетів, пропозицій на всіх маркетах разом)."""
+    names = list(dict.fromkeys(names))
+    if not names:
+        return {}
+    marks = ",".join("?" * len(names))
+    per = {}      # назва -> {маркет: (ціна, пропозицій)}
+    queries = [
+        ("", f"SELECT source AS s, market_hash_name AS n, price AS p, offers AS o FROM market_prices "
+             f"WHERE market_hash_name IN ({marks}) AND price > 0"),
+        ("skinport", f"SELECT market_hash_name AS n, min_price AS p, quantity AS o FROM market_stats "
+                     f"WHERE market_hash_name IN ({marks}) AND min_price > 0"),
+        ("csgomarket", f"SELECT market_hash_name AS n, price AS p, offers AS o FROM csgo_stats "
+                       f"WHERE market_hash_name IN ({marks}) AND price > 0"),
+    ]
+    for source, query in queries:
+        for r in conn.execute(query, names):
+            per.setdefault(r["n"], {})[source or r["s"]] = (r["p"], r["o"] or 0)
+    return {n: (min(p for p, _ in m.values()), sum(o for _, o in m.values())) for n, m in per.items()}
+
+
+def get_wear_variants(name):
+    """Усі якості (FN…BS) цього скіна з найнижчою ціною і кількістю пропозицій.
+
+    Повертає (список [{wear, short, ua, name, price, offers, current}], список варіантів
+    [{label, name}] — Звичайний / StatTrak™ / Souvenir у тій самій якості).
+    """
+    star, prefix, base, wear = split_name(name)
+    wears = []
+    if wear:
+        candidates = {w: f"{star}{prefix}{base} ({w})" for w in WEARS}
+    else:
+        candidates = {}
+    kinds = {"": "Звичайний", "StatTrak™ ": "StatTrak™", "Souvenir ": "Сувенірний"}
+    kind_names = {k: f"{star}{k}{base}" + (f" ({wear})" if wear else "") for k in kinds}
+    with closing(connect()) as conn:
+        prices = _best_prices(conn, list(candidates.values()) + list(kind_names.values()))
+        known = {r[0] for r in conn.execute(
+            f"SELECT market_hash_name FROM items WHERE market_hash_name IN "
+            f"({','.join('?' * len(kind_names))})", list(kind_names.values()))}
+    for w, full in candidates.items():
+        price, offers = prices.get(full, (None, 0))
+        wears.append({"wear": w, "short": WEAR_SHORT[w], "ua": WEAR_UA[w], "name": full,
+                      "price": price, "offers": offers, "current": full == name})
+    variants = []
+    for k, label in kinds.items():
+        full = kind_names[k]
+        if full == name or full in known or full in prices:
+            variants.append({"label": label, "name": full, "current": full == name})
+    if len(variants) < 2:
+        variants = []
+    return wears, variants
 
 
 def add_manual_item(name, quantity, buy_price=None):

@@ -1,7 +1,11 @@
-"""Вікно з графіком ціни одного предмета і порівнянням цін на всіх маркетах.
+"""Сторінка скіна (як на маркетах): велике фото, опис, ціни кожної якості, маркети і графік.
 
-Відкривається на весь екран.
-Ліворуч — графік. Кнопки 24 год / 7 днів / 30 днів / 90 днів / 1 рік / 5 років / Усе
+Відкривається окремим вікном на весь екран і показує все одразу з локальної бази — без очікування.
+Угорі — велике фото з кольором рідкості, тип / рідкість / якість / діапазон float / колекція,
+найнижча ціна купівлі й найвищий ордер на продаж, зміна ціни за 24 год / 7 / 30 днів.
+Під ними — плитки якостей (Прямо з заводу … Закалене в боях): скільки пропозицій і від якої ціни;
+клік по плитці або по «Звичайний / StatTrak™ / Сувенірний» перемикає сторінку на той предмет.
+Нижче ліворуч — графік. Кнопки 24 год / 7 днів / 30 днів / 90 днів / 1 рік / 5 років / Усе
 показують ціни саме за цей період:
   * синя лінія — ціна на Skinport (ваші знімки + GitHub-збирач);
   * фіолетова лінія — ціна на Market.CSGO (ваші знімки + GitHub-збирач);
@@ -14,23 +18,26 @@
 Перемикач «Статистика продажів Skinport» додає таблицю продажів за періоди,
 смугу мін–макс і медіану продажів за вибраний період.
 """
-import os
 import time
+from contextlib import closing
 from datetime import datetime
+from urllib.parse import quote
 
 import pyqtgraph as pg
-from PySide6.QtCore import Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QFrame, QHBoxLayout,
-                               QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem,
+from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QUrl, Signal
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QPainter, QPen
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QFrame,
+                               QGridLayout, QHBoxLayout, QHeaderView, QLabel, QPushButton,
+                               QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
 import currency
 import db
 from api import ext_history
 from ui.app_icon import make_app_icon
-from ui.theme import (AMBER, BG, BORDER_STRONG, GREEN, MARKET_COLORS, MUTED, RED, SURFACE, TEXT,
-                      TEXT_2, fill_brush, style_plot)
+from ui.theme import (AMBER, BG, BORDER, BORDER_STRONG, FONT_FAMILY, GREEN, MARKET_COLORS, MUTED,
+                      RED, SURFACE, SURFACE_2, TEXT, TEXT_2, fill_brush, style_plot)
+from ui.widgets import IconCache
 
 DAY = 24 * 3600
 # (назва кнопки, секунди (None — усе), суфікс колонок статистики Skinport)
@@ -53,7 +60,7 @@ _open_windows = {}  # назва предмета -> вікно (щоб не в�
 
 
 def show_chart(name, parent=None):
-    """Відкрити (або підняти наверх) вікно графіка для предмета — на весь екран."""
+    """Відкрити (або підняти наверх) сторінку скіна — на весь екран."""
     window = _open_windows.get(name)
     if window is None:
         window = ChartWindow(name)
@@ -62,6 +69,133 @@ def show_chart(name, parent=None):
     window.raise_()
     window.activateWindow()
     return window
+
+
+class ChartWindow(QWidget):
+    """Окреме вікно зі сторінкою скіна. Перемикання якості / StatTrak — у тому ж вікні."""
+
+    def __init__(self, name):
+        super().__init__(None, Qt.Window)
+        self.name = name
+        self.page = None
+        self.old_pages = []
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setWindowIcon(make_app_icon())
+        self.resize(1440, 900)
+        self.setStyleSheet(f"ChartWindow, QScrollArea > QWidget > QWidget#PageHost {{ background: {BG}; }}")
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.scroll)
+        self.go(name)
+
+    def go(self, name):
+        if self.page is not None:
+            self.page.stop()
+            self.old_pages.append(self.page)      # потік історії ще може працювати — тримаємо
+            self.scroll.takeWidget()
+            self.page.hide()
+        _open_windows.pop(self.name, None)
+        self.name = name
+        _open_windows[name] = self
+        self.setWindowTitle(f"{name} — CS2 Skin Tracker")
+        self.page = ItemPage(name)
+        self.page.setObjectName("PageHost")
+        self.page.open_item.connect(self.go)
+        self.scroll.setWidget(self.page)
+        self.old_pages = [p for p in self.old_pages if p.busy()]
+
+    def closeEvent(self, event):
+        _open_windows.pop(self.name, None)
+        for page in [self.page, *self.old_pages]:
+            if page is not None:
+                page.stop(wait=True)
+        super().closeEvent(event)
+
+
+WEAR_COLORS = {"Factory New": "#6fb3d2", "Minimal Wear": "#7fc48a", "Field-Tested": "#d4bf62",
+               "Well-Worn": "#d99a5f", "Battle-Scarred": "#e0645c"}
+
+
+class FloatBar(QWidget):
+    """Шкала зносу 0…1: п'ять зон якості, діапазон цього скіна і зона вибраної якості."""
+
+    def __init__(self, min_float, max_float, wear, parent=None):
+        super().__init__(parent)
+        self.min_float = 0.0 if min_float is None else float(min_float)
+        self.max_float = 1.0 if max_float is None else float(max_float)
+        self.wear = wear
+        self.setFixedHeight(34)
+        self.setMinimumWidth(220)
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w = self.width() - 2
+        bar = QRectF(1, 6, w, 8)
+        for wear, (lo, hi) in db.WEAR_FLOATS.items():
+            color = QColor(WEAR_COLORS[wear])
+            if not (hi > self.min_float and lo < self.max_float):
+                color.setAlpha(45)                 # цей скін не буває такої якості
+            elif wear != self.wear and self.wear:
+                color.setAlpha(150)
+            p.setPen(Qt.NoPen)
+            p.setBrush(color)
+            p.drawRect(QRectF(1 + w * lo, bar.y(), w * (hi - lo), bar.height()))
+        # межі діапазону скіна
+        p.setPen(QPen(QColor(TEXT), 2))
+        for value in (self.min_float, self.max_float):
+            x = 1 + w * value
+            p.drawLine(QPointF(x, 2), QPointF(x, 18))
+        p.setPen(QColor(MUTED))
+        font = p.font()
+        font.setPointSizeF(font.pointSizeF() * 0.85)
+        p.setFont(font)
+        p.drawText(QRectF(0, 18, w, 16), Qt.AlignLeft | Qt.AlignVCenter, "0.00")
+        p.drawText(QRectF(0, 18, w + 1, 16), Qt.AlignRight | Qt.AlignVCenter, "1.00")
+        p.setPen(QColor(TEXT_2))
+        p.drawText(QRectF(0, 18, w, 16), Qt.AlignHCenter | Qt.AlignVCenter,
+                   f"цей скін: {self.min_float:.2f} – {self.max_float:.2f}")
+        p.end()
+
+
+class WearTile(QPushButton):
+    """Плитка якості: «Прямо з заводу / 87 пропозицій від $4 823»."""
+
+    def __init__(self, variant, parent=None):
+        super().__init__(parent)
+        self.variant = variant
+        self.setCheckable(True)
+        self.setChecked(variant["current"])
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumHeight(64)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        color = WEAR_COLORS[variant["wear"]]
+        price = variant["price"]
+        offers = variant["offers"]
+        if price is None:
+            sub = "немає пропозицій"
+            self.setEnabled(variant["current"])
+        else:
+            sub = f"{offers} пропоз. від {currency.money(price)}" if offers else f"від {currency.money(price)}"
+        self.setText("")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 8, 12, 8)
+        layout.setSpacing(2)
+        title = QLabel(f"{variant['ua']}  <span style='color:{MUTED}'>{variant['short']}</span>")
+        title.setTextFormat(Qt.RichText)
+        title.setStyleSheet(f"color: {color}; font-weight: 600; background: transparent;")
+        note = QLabel(sub)
+        note.setStyleSheet(f"color: {TEXT_2 if price else MUTED}; background: transparent;")
+        for label in (title, note):
+            label.setAttribute(Qt.WA_TransparentForMouseEvents)
+            layout.addWidget(label)
+        self.setStyleSheet(
+            f"QPushButton {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 0; text-align: left; }}"
+            f"QPushButton:hover {{ background: {SURFACE_2}; }}"
+            f"QPushButton:checked {{ background: #262624; border-bottom: 2px solid {color}; }}")
 
 
 def money(value):
@@ -116,9 +250,13 @@ class ExtHistoryWorker(QThread):
                 self.failed.emit(f"{ext_history.SOURCES[source]}: неочікувана помилка: {error}")
 
 
-class ChartWindow(QWidget):
-    def __init__(self, name):
-        super().__init__(None, Qt.Window)
+class ItemPage(QWidget):
+    """Уся сторінка одного скіна (лежить у вікні ChartWindow)."""
+
+    open_item = Signal(str)        # перейти на інший варіант (якість / StatTrak)
+
+    def __init__(self, name, parent=None):
+        super().__init__(parent)
         self.name = name
         self.info = db.get_item_info(name) or {"market_hash_name": name}
         self.history = {m: [(p[0], p[1]) for p in db.get_price_history(name, m)] for m in OWN_LINES}
@@ -127,34 +265,11 @@ class ChartWindow(QWidget):
         self.ext_errors = []
         self.ext_pending = True
 
-        self.setWindowTitle(f"Графік ціни — {name}")
-        self.resize(1400, 850)
-        self.setAttribute(Qt.WA_DeleteOnClose)
-        self.setWindowIcon(make_app_icon())
-        self.setStyleSheet(f"ChartWindow {{ background: {BG}; }}")
-
-        # ---- шапка
-        icon = QLabel()
-        icon.setFixedSize(64, 64)
-        icon_url = self.info.get("icon_url")
-        if icon_url:
-            from ui.my_items_tab import icon_path  # картинки, вже завантажені для "Моїх скінів"
-            path = icon_path(icon_url)
-            if os.path.exists(path):
-                icon.setPixmap(QPixmap(path).scaled(64, 64, Qt.KeepAspectRatio,
-                                                    Qt.SmoothTransformation))
-        title = QLabel(name)
-        title.setObjectName("PageTitle")
-        title.setWordWrap(True)
-
-        skinport_button = QPushButton("Відкрити на Skinport")
-        skinport_button.setEnabled(bool(self.info.get("item_page")))
-        skinport_button.clicked.connect(self.open_skinport)
-
-        header = QHBoxLayout()
-        header.addWidget(icon)
-        header.addWidget(title, 1)
-        header.addWidget(skinport_button, 0, Qt.AlignTop)
+        self.market = db.current_market()
+        self.meta = db.get_item_meta(name)
+        self.icon_url = self.info.get("icon_url")
+        hero = self.build_hero()
+        wears_row = self.build_wears()
 
         # ---- кнопки періоду і перемикачі ліній
         period_row = QHBoxLayout()
@@ -240,7 +355,7 @@ class ChartWindow(QWidget):
             self.plot.addItem(dot)
             self.end_dots[key] = dot
             end_label = pg.TextItem(color=color, anchor=(1, 1.2))
-            end_label.setFont(QFont("Segoe UI", 11, QFont.DemiBold))
+            end_label.setFont(QFont(FONT_FAMILY, 11, QFont.DemiBold))
             self.plot.addItem(end_label)
             self.end_labels[key] = end_label
 
@@ -254,14 +369,14 @@ class ChartWindow(QWidget):
         self.hover_labels = {}
         for key, (_, color, _) in LINES.items():
             label = pg.TextItem(color="#141414", fill=pg.mkBrush(color), border=pg.mkPen(color))
-            label.setFont(QFont("Segoe UI", 10, QFont.DemiBold))
+            label.setFont(QFont(FONT_FAMILY, 10, QFont.DemiBold))
             label.setZValue(50)
             label.hide()
             self.plot.addItem(label, ignoreBounds=True)
             self.hover_labels[key] = label
         self.date_label = pg.TextItem(color=TEXT, fill=pg.mkBrush(35, 35, 35, 240),
                                       border=pg.mkPen(BORDER_STRONG), anchor=(0.5, 1))
-        self.date_label.setFont(QFont("Segoe UI", 10))
+        self.date_label.setFont(QFont(FONT_FAMILY, 10))
         self.date_label.setZValue(50)
         self.date_label.hide()
         self.plot.addItem(self.date_label, ignoreBounds=True)
@@ -337,10 +452,15 @@ class ChartWindow(QWidget):
         body.addWidget(left_card, 1)
         body.addWidget(right_box)
 
+        left_card.setMinimumHeight(560)
+        right_box.setMinimumHeight(560)
+
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 16, 22, 18)
+        layout.setContentsMargins(26, 18, 26, 22)
         layout.setSpacing(14)
-        layout.addLayout(header)
+        layout.addLayout(hero)
+        if wears_row is not None:
+            layout.addWidget(wears_row)
         layout.addLayout(body, 1)
 
         self.fill_markets()
@@ -352,6 +472,251 @@ class ChartWindow(QWidget):
         self.worker.failed.connect(self.on_ext_failed)
         self.worker.finished.connect(self.on_ext_finished)
         self.worker.start()
+
+    # ------------------------------------------------------------ верх сторінки
+
+    def build_hero(self):
+        name, meta = self.name, self.meta
+        rarity_color = meta.get("rarity_color")
+
+        # ---- заголовок: назва + копіювати + посилання на маркети
+        title = QLabel(name)
+        title.setObjectName("PageTitle")
+        title.setWordWrap(True)
+        title.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        copy_button = QPushButton("Копіювати назву")
+        copy_button.setCursor(Qt.PointingHandCursor)
+        copy_button.clicked.connect(lambda: (QApplication.clipboard().setText(name),
+                                             copy_button.setText("Скопійовано ✓")))
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        head.addWidget(title, 1)
+        head.addWidget(copy_button, 0, Qt.AlignVCenter)
+        for label, url in self.market_links():
+            button = QPushButton(label + " ↗")
+            button.setCursor(Qt.PointingHandCursor)
+            button.setToolTip(url)
+            button.clicked.connect(lambda _=False, u=url: QDesktopServices.openUrl(QUrl(u)))
+            head.addWidget(button, 0, Qt.AlignVCenter)
+
+        # ---- велике фото
+        photo_card = QFrame()
+        photo_card.setObjectName("Card")
+        photo_card.setFixedWidth(500)
+        photo_layout = QVBoxLayout(photo_card)
+        photo_layout.setContentsMargins(14, 14, 14, 14)
+        self.photo = QLabel()
+        self.photo.setAlignment(Qt.AlignCenter)
+        self.photo.setFixedSize(472, 330)
+        photo_layout.addWidget(self.photo)
+        badges = QHBoxLayout()
+        for text, color in self.badges():
+            badge = QLabel(text)
+            badge.setStyleSheet(f"color: {color}; background: {SURFACE_2}; border: 1px solid {BORDER_STRONG};"
+                                f" border-radius: 10px; padding: 3px 10px; font-weight: 600;")
+            badges.addWidget(badge)
+        badges.addStretch(1)
+        photo_layout.addLayout(badges)
+        self.set_photo()
+        IconCache.instance().loaded.connect(self.on_icon)
+
+        # ---- праворуч: варіанти, опис і ціна
+        info_card = QFrame()
+        info_card.setObjectName("Card")
+        info = QVBoxLayout(info_card)
+        info.setContentsMargins(20, 16, 20, 16)
+        info.setSpacing(10)
+        _wears, variants = db.get_wear_variants(name)
+        self.wear_variants = _wears
+        if variants:
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            for v in variants:
+                button = QPushButton(v["label"])
+                button.setObjectName("Segment")
+                button.setCheckable(True)
+                button.setChecked(v["current"])
+                button.setCursor(Qt.PointingHandCursor)
+                if not v["current"]:
+                    button.clicked.connect(lambda _=False, n=v["name"]: self.open_item.emit(n))
+                else:
+                    button.clicked.connect(lambda _=False, b=button: b.setChecked(True))
+                row.addWidget(button)
+            row.addStretch(1)
+            info.addLayout(row)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(18)
+        grid.setVerticalSpacing(0)
+        rows = []
+        if meta.get("type_ua"):
+            kind = meta["type_ua"]
+            if meta.get("weapon") and meta["weapon"] not in name:
+                kind += f" · {meta['weapon']}"
+            rows.append(("Тип", kind, None))
+        elif self.info.get("category"):
+            rows.append(("Тип", self.info["category"], None))
+        if meta.get("rarity_ua"):
+            rows.append(("Рідкість", f"<span style='color:{rarity_color}'>●</span>&nbsp; {meta['rarity_ua']}"
+                                     f" <span style='color:{MUTED}'>({meta['rarity']})</span>", None))
+        if meta.get("wear"):
+            rows.append(("Якість", f"{meta['wear_ua']} <span style='color:{MUTED}'>({meta['wear']})</span>", None))
+        if meta.get("min_float") is not None and meta.get("wear"):
+            rows.append(("Float", None, FloatBar(meta["min_float"], meta["max_float"], meta["wear"])))
+        if meta.get("collection"):
+            rows.append(("Колекція", meta["collection"], None))
+        owned = self.owned_count()
+        if owned:
+            rows.append(("У вас", f"<b>{owned} шт.</b>", None))
+        for i, (label, value, widget) in enumerate(rows):
+            key = QLabel(label)
+            key.setObjectName("Hint")
+            key.setMinimumHeight(36)
+            grid.addWidget(key, i, 0, Qt.AlignVCenter)
+            if widget is None:
+                widget = QLabel(value)
+                widget.setTextFormat(Qt.RichText)
+            grid.addWidget(widget, i, 1, Qt.AlignVCenter | (Qt.AlignRight if widget.__class__ is QLabel
+                                                             else Qt.AlignmentFlag(0)))
+            if i < len(rows) - 1:
+                line = QFrame()
+                line.setFixedHeight(1)
+                line.setStyleSheet(f"background: {BORDER};")
+                grid.addWidget(line, i, 0, 1, 2, Qt.AlignBottom)
+        grid.setColumnStretch(1, 1)
+        info.addLayout(grid)
+        info.addStretch(1)
+
+        # ---- блок ціни (як на маркеті)
+        price_box = QFrame()
+        price_box.setStyleSheet(f"QFrame#PriceBox {{ background: #201f1d; border: 1px solid {BORDER_STRONG};"
+                                f" border-left: 3px solid {rarity_color or TEXT_2}; border-radius: 8px; }}")
+        price_box.setObjectName("PriceBox")
+        price_layout = QHBoxLayout(price_box)
+        price_layout.setContentsMargins(18, 12, 18, 12)
+        price_layout.setSpacing(26)
+        self.buy_value = QLabel()
+        self.buy_value.setTextFormat(Qt.RichText)
+        self.sell_value = QLabel()
+        self.sell_value.setTextFormat(Qt.RichText)
+        self.change_chips = QLabel()
+        self.change_chips.setTextFormat(Qt.RichText)
+        price_layout.addWidget(self.buy_value)
+        price_layout.addWidget(self.sell_value)
+        price_layout.addStretch(1)
+        price_layout.addWidget(self.change_chips)
+        info.addWidget(price_box)
+        self.fill_price_box()
+
+        top = QHBoxLayout()
+        top.setSpacing(14)
+        top.addWidget(photo_card)
+        top.addWidget(info_card, 1)
+        outer = QVBoxLayout()
+        outer.setSpacing(12)
+        outer.addLayout(head)
+        outer.addLayout(top)
+        return outer
+
+    def build_wears(self):
+        if not self.wear_variants:
+            return None
+        box = QFrame()
+        box.setStyleSheet(f"QFrame#WearRow {{ border: 1px solid {BORDER}; border-radius: 8px; background: {SURFACE}; }}")
+        box.setObjectName("WearRow")
+        row = QHBoxLayout(box)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        for v in self.wear_variants:
+            tile = WearTile(v)
+            if not v["current"] and v["price"] is not None:
+                tile.clicked.connect(lambda _=False, n=v["name"]: self.open_item.emit(n))
+            else:
+                tile.clicked.connect(lambda _=False, t=tile: t.setChecked(True))
+            row.addWidget(tile)
+        return box
+
+    def badges(self):
+        meta = self.meta
+        result = []
+        if meta.get("rarity_ua"):
+            result.append((meta["rarity_ua"], meta.get("rarity_color") or TEXT_2))
+        if meta.get("stattrak"):
+            result.append(("StatTrak™", "#cf6a32"))
+        if meta.get("souvenir"):
+            result.append(("Сувенірний", "#ffd700"))
+        if meta.get("wear"):
+            result.append((db.WEAR_SHORT[meta["wear"]], WEAR_COLORS[meta["wear"]]))
+        return result
+
+    def market_links(self):
+        name = quote(self.name, safe="")
+        links = []
+        if self.info.get("item_page"):
+            links.append(("Skinport", self.info["item_page"]))
+        links.append(("Market.CSGO", f"https://market.csgo.com/en/?search={name}"))
+        links.append(("CSFloat", f"https://csfloat.com/search?market_hash_name={name}"))
+        return links
+
+    def owned_count(self):
+        with closing(db.connect()) as conn:
+            row = conn.execute("SELECT SUM(quantity) FROM my_items WHERE market_hash_name = ?",
+                               (self.name,)).fetchone()
+        return row[0] or 0
+
+    def set_photo(self):
+        self.photo.setPixmap(IconCache.instance().scaled(
+            self.icon_url, 472, 330, self.devicePixelRatioF() or 1.0, "l", 10,
+            self.meta.get("rarity_color")))
+
+    def on_icon(self, url):
+        if url == self.icon_url:
+            self.set_photo()
+
+    def fill_price_box(self):
+        rows = db.get_item_prices(self.name)
+        buys = [(r["price"], r["title"]) for r in rows if r["price"]]
+        orders = [(r["buy_order"], r["title"]) for r in rows if r["buy_order"]]
+        if buys:
+            price, where = min(buys)
+            self.buy_value.setText(
+                f"<div style='color:{MUTED}'>Купити від</div>"
+                f"<div style='font-size:20pt; font-weight:700; color:{TEXT}'>{money(price)}</div>"
+                f"<div style='color:{MUTED}'>{where}</div>")
+        else:
+            self.buy_value.setText(f"<span style='color:{MUTED}'>Пропозицій зараз немає</span>")
+        if orders:
+            price, where = max(orders)
+            self.sell_value.setText(
+                f"<div style='color:{MUTED}'>Продати одразу</div>"
+                f"<div style='font-size:15pt; font-weight:600; color:{GREEN}'>{money(price)}</div>"
+                f"<div style='color:{MUTED}'>{where}</div>")
+        else:
+            self.sell_value.setText("")
+        self.fill_changes()
+
+    def fill_changes(self):
+        """Зміна ціни за 24 год / 7 / 30 днів — з наших знімків, а якщо їх мало — з продажів CSFloat."""
+        chips = []
+        now = time.time()
+        for label, seconds in (("24 год", DAY), ("7 днів", 7 * DAY), ("30 днів", 30 * DAY)):
+            pct = None
+            for line in (self.market if self.market in OWN_LINES else "skinport", "csgomarket", "csfloat"):
+                pts = [p for p in self.history.get(line, []) if p[1]]
+                if len(pts) < 2 or pts[-1][0] - pts[0][0] < seconds * 0.8:
+                    continue
+                old = next((p for p in pts if p[0] >= now - seconds), None)
+                if old is None or old is pts[-1]:
+                    continue
+                pct = db.percent_change(pts[-1][1], old[1])
+                break
+            if pct is None:
+                chips.append(f"<span style='color:{MUTED}'>{label}: —</span>")
+            else:
+                color = GREEN if pct > 0 else RED if pct < 0 else MUTED
+                chips.append(f"<span style='color:{MUTED}'>{label}</span> "
+                             f"<b style='color:{color}'>{pct:+.1f}%</b>")
+        self.change_chips.setText("&nbsp;&nbsp;&nbsp;".join(chips))
 
     # ------------------------------------------------------------ таблиця маркетів
 
@@ -376,10 +741,10 @@ class ChartWindow(QWidget):
                 item.setToolTip(f"Оновлено: {when}")
                 if col == 2 and r["price"] is not None and r["price"] == best_buy:
                     item.setForeground(QColor(GREEN))
-                    item.setFont(QFont("Segoe UI", 11, QFont.Bold))
+                    item.setFont(QFont(FONT_FAMILY, 11, QFont.Bold))
                 if col == 3 and r["buy_order"] is not None and r["buy_order"] == best_sell:
                     item.setForeground(QColor(GREEN))
-                    item.setFont(QFont("Segoe UI", 11, QFont.Bold))
+                    item.setFont(QFont(FONT_FAMILY, 11, QFont.Bold))
                 self.markets.setItem(row, col, item)
 
         if not rows:
@@ -406,6 +771,7 @@ class ChartWindow(QWidget):
 
     def on_ext_loaded(self, source, points):
         self.history[source] = [(p[0], p[1]) for p in points]
+        self.fill_changes()
         self.draw()
 
     def on_ext_failed(self, text):
@@ -585,8 +951,15 @@ class ChartWindow(QWidget):
         if url:
             QDesktopServices.openUrl(QUrl(url))
 
-    def closeEvent(self, event):
-        _open_windows.pop(self.name, None)
-        if self.worker.isRunning():
+    def busy(self):
+        return self.worker.isRunning()
+
+    def stop(self, wait=False):
+        """Сторінку закрили або замінили: від'єднати фоновий потік (він сам завершиться)."""
+        for signal in (self.worker.loaded, self.worker.failed, self.worker.finished):
+            try:
+                signal.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+        if wait and self.worker.isRunning():
             self.worker.wait(3000)
-        super().closeEvent(event)
