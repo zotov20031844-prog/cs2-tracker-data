@@ -212,10 +212,22 @@ def collect_images():
     except Exception as error:   # опис не головне
         print(f"[ПОМИЛКА] колекції: {error}")
 
+    crate_contents = {}      # кейс / капсула -> [[назва, рідкість], ...] і [рідкісні предмети (ножі, рукавички)]
     for file_name in IMAGE_FILES:
         response = requests.get(IMAGES_BASE + file_name + ".json", timeout=180)
         response.raise_for_status()
         for entry in response.json():
+            if file_name == "crates" and (entry.get("contains") or entry.get("contains_rare")):
+                title_c = entry.get("market_hash_name") or entry.get("name")
+                if title_c:
+                    def pack(items):
+                        out = []
+                        for item in items or []:
+                            r = item.get("rarity") or {}
+                            key = f"{r.get('name')}|{r.get('color')}" if r.get("name") else None
+                            out.append([item.get("name"), ref("rarities", key)])
+                        return out
+                    crate_contents[title_c] = [pack(entry.get("contains")), pack(entry.get("contains_rare"))]
             url = entry.get("image") or ""
             title = entry.get("market_hash_name") or entry.get("name")
             if not title:
@@ -236,6 +248,7 @@ def collect_images():
             rarity_key = f"{rarity.get('name')}|{rarity.get('color')}" if rarity.get("name") else None
             meta[title] = [ref("rarities", rarity_key), ref("types", category), ref("weapons", weapon),
                            entry.get("min_float"), entry.get("max_float"), ref("collections", collection)]
+    tables["crates"] = crate_contents
     return images, meta, tables
 
 
@@ -245,7 +258,7 @@ def update_images(out, ts):
         with gzip.open(path, "rt", encoding="utf-8") as f:
             old = json.load(f)
         # файл без опису предметів (старий формат) — оновлюємо одразу
-        old_ts = old.get("ts", 0) if "meta" in old else 0
+        old_ts = old.get("ts", 0) if "crates" in old else 0
     except (OSError, ValueError):
         old_ts = 0
     if ts - old_ts < IMAGES_EVERY:
