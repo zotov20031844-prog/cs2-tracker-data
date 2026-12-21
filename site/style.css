@@ -264,3 +264,15 @@ footer.foot { color: var(--dim); font-size: 12px; margin-top: 34px; text-align: 
   .modal .form { grid-template-columns: 1fr; }
   .chips { margin-left: 0; }
 }
+
+/* кнопка «Увійти через Steam» */
+.btn.steam { background: #7c6cf5; border-color: transparent; color: #fff; font-weight: 650; padding: 9px 16px; box-shadow: 0 6px 18px rgba(124,108,245,.35); }
+.btn.steam:hover { background: #8b7cf8; }
+.btn.steam svg { width: 18px; height: 18px; flex: none; }
+#steam-box .btn.steam { width: 100%; justify-content: center; }
+.steam-user { display: flex; align-items: center; gap: 9px; padding: 9px 12px; border-radius: 12px; background: rgba(124,108,245,.12); border: 1px solid rgba(124,108,245,.3); font-size: 12.5px; }
+.steam-user svg { width: 18px; height: 18px; color: #a99dfb; flex: none; }
+.steam-user .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.steam-user a { color: var(--muted); cursor: pointer; }
+.steam-user a:hover { color: var(--red); }
+@media (max-width: 820px) { #steam-box .btn.steam span { display: none; } #steam-box .steam-user .grow { display: none; } }

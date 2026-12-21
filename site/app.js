@@ -15,9 +15,7 @@ const MAX_COMPARE = 3;
 const SERIES_COLORS = { ref: "#7c83ff", skinport: "#6ea8ff", csgomarket: "#f5b94a", csfloat: "#3ddc97" };
 const SERIES_TITLES = { ref: "Ринкова ціна", skinport: "Skinport", csgomarket: "Market.CSGO", csfloat: "CSFloat" };
 
-// ================================================================== запуск
-
-init();
+// ================================================================== запуск (init() викликається в кінці файлу)
 
 async function init() {
   setupSidebar();
@@ -37,7 +35,44 @@ async function init() {
   checkWatch();
 }
 
+// ================================================================== вхід через Steam (OpenID)
+// Сайт відправляє на офіційну сторінку входу Steam. Пароль бачить лише Steam, нам повертається тільки SteamID.
+const STEAM_SVG = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-9.96 9.04l5.35 2.21a2.83 2.83 0 0 1 1.6-.49l2.39-3.46v-.05a3.78 3.78 0 1 1 3.78 3.78h-.09l-3.4 2.43v.13a2.84 2.84 0 0 1-5.62.56L2.3 14.6A10 10 0 1 0 12 2zm-4.72 15.18-1.23-.5a2.13 2.13 0 1 0 1.17-2.9l1.27.52a1.57 1.57 0 1 1-1.2 2.9zm9.73-7.86a2.52 2.52 0 1 0-2.52 2.52 2.52 2.52 0 0 0 2.52-2.52zm-4.4 0a1.89 1.89 0 1 1 1.88 1.89 1.89 1.89 0 0 1-1.88-1.89z"/></svg>`;
+
+function steamLoginUrl() {
+  const back = location.origin + location.pathname;
+  const p = new URLSearchParams({
+    "openid.ns": "http://specs.openid.net/auth/2.0", "openid.mode": "checkid_setup",
+    "openid.return_to": back + "?login=steam", "openid.realm": location.origin + "/",
+    "openid.identity": "http://specs.openid.net/auth/2.0/identifier_select",
+    "openid.claimed_id": "http://specs.openid.net/auth/2.0/identifier_select",
+  });
+  return "https://steamcommunity.com/openid/login?" + p;
+}
+function steamLoginReturn() {
+  const q = new URLSearchParams(location.search);
+  if (q.get("login") !== "steam") return;
+  const id = (q.get("openid.claimed_id") || "").match(/\/openid\/id\/(\d{17})$/);
+  history.replaceState(null, "", location.pathname + (q.get("data") ? "?data=" + q.get("data") : "") + "#/my");
+  if (id && q.get("openid.mode") === "id_res") { store.set("steam_login", id[1]); store.set("steam_id", "https://steamcommunity.com/profiles/" + id[1]); toast("Ви ввійшли через Steam"); }
+  else toast("Вхід через Steam скасовано");
+}
+// На Cloudflare є свій сервер (/auth, /api) — вхід перевіряється і інвентар вантажиться сам.
+const SERVER = new URLSearchParams(location.search).has("server") ||
+  !(location.hostname.endsWith("github.io") || ["localhost", "127.0.0.1", ""].includes(location.hostname));
+const loginHref = () => (SERVER ? "/auth/steam" : steamLoginUrl());
+export const steamButton = (text = "Увійти через Steam") => `<a class="btn steam" href="${loginHref()}">${STEAM_SVG}<span>${text}</span></a>`;
+function renderSteamBox() {
+  const id = store.get("steam_login", null);
+  $("#steam-box").innerHTML = id
+    ? `<div class="steam-user">${STEAM_SVG}<span class="grow">Steam: <a href="https://steamcommunity.com/profiles/${id}" target="_blank" rel="noopener" style="color:var(--text)">${id}</a></span><a id="steam-out" title="Вийти">Вийти</a></div>`
+    : steamButton();
+  $("#steam-out")?.addEventListener("click", () => { store.set("steam_login", null); renderSteamBox(); route(); });
+}
+
 function setupSidebar() {
+  steamLoginReturn();
+  renderSteamBox();
   $$("#currency-seg button").forEach(b => {
     b.classList.toggle("on", b.dataset.cur === CUR.code);
     b.onclick = () => {
@@ -52,10 +87,21 @@ function setupSidebar() {
   });
 }
 
-const PAGES = { market: pageMarket, movers: pageMovers, item: pageItem, my: pageMy, watch: pageWatch,
+function pageLogin(id) {
+  if (/^\d{17}$/.test(id)) {
+    store.set("steam_login", id); store.set("steam_id", "https://steamcommunity.com/profiles/" + id);
+    renderSteamBox(); toast("Ви ввійшли через Steam");
+    sessionStorage.removeItem("steam_asked");
+  }
+  location.replace("#/my");
+}
+
+const PAGES = { login: pageLogin, market: pageMarket, movers: pageMovers, item: pageItem, my: pageMy, watch: pageWatch,
   cases: pageCases, compare: pageCompare, tools: pageTools, deals: pageDeals };
 
 function route() {
+  const lq = location.hash.match(/[?&]login=(\w+)/);
+  if (lq) { toast(lq[1] === "cancel" ? "Вхід через Steam скасовано" : "Не вдалося перевірити вхід через Steam"); history.replaceState(null, "", location.pathname + location.search + "#/my"); }
   const [, page = "market", ...rest] = location.hash.split("?")[0].split("/");
   const fn = PAGES[page] || pageMarket;
   $$("#nav a").forEach(a => a.classList.toggle("on", a.dataset.page === (PAGES[page] ? page : "market")));
@@ -371,14 +417,15 @@ function dealDialog(name, done) {
 async function pageMy() {
   const list = store.get("my", []);
   app.innerHTML = head("Мої скіни", "Зберігаються лише у вашому браузері",
-    `<button class="btn" id="b-steam">Імпорт зі Steam</button><button class="btn" id="b-add">+ Додати вручну</button>
+    `${store.get("steam_login", null) ? `<button class="btn steam" id="b-steam">${STEAM_SVG}<span>Оновити інвентар зі Steam</span></button>` : steamButton()}<button class="btn" id="b-add">+ Додати вручну</button>
      <button class="btn ghost" id="b-exp">Резервна копія</button>`) +
     `<div class="grid kpis" id="kpis"></div>
      <div class="grid chart-card"><div class="card"><h3>Вартість портфеля <small>за ринковою ціною</small></h3><div class="chart-box" id="pchart" style="height:260px"></div></div>
      <div class="card" id="sellpanel"></div></div>
      <div class="card mt" style="padding:6px 6px 0" id="tbl"></div>` + foot();
   $("#b-add").onclick = () => myDialog(null, route);
-  $("#b-steam").onclick = steamImport;
+  $("#b-steam")?.addEventListener("click", steamImport);
+  if (store.get("steam_login", null) && !list.some(x => x.source === "steam") && !sessionStorage.getItem("steam_asked")) { sessionStorage.setItem("steam_asked", "1"); setTimeout(steamImport, 300); }
   $("#b-exp").onclick = backupDialog;
   if (!list.length) {
     $("#kpis").innerHTML = "";
@@ -438,7 +485,41 @@ async function pageMy() {
   } catch { $("#pchart").innerHTML = `<div class="empty">Не вдалося завантажити історію.</div>`; }
 }
 
-function steamImport() {
+function mergeInventory(counts) {
+  const my = store.get("my", []);
+  let added = 0;
+  const names = new Set(Object.keys(counts));
+  for (const [n, q] of Object.entries(counts)) {
+    const ex = my.find(x => x.name === n);
+    if (ex) { if (ex.source === "steam") ex.qty = q; }
+    else { my.push({ name: n, qty: q, buy: null, added: Date.now() / 1000, source: "steam" }); added++; }
+  }
+  // предмети зі Steam, яких більше немає в інвентарі (продані) — прибираємо
+  const kept = my.filter(x => x.source !== "steam" || names.has(x.name));
+  store.set("my", kept);
+  return { total: names.size, added, removed: my.length - kept.length };
+}
+
+async function steamImport() {
+  const id = store.get("steam_login", null);
+  if (SERVER && id) {
+    toast("Завантажую інвентар зі Steam…");
+    try {
+      const r = await fetch(`/api/inventory/${id}`);
+      const d = await r.json();
+      if (d.items) {
+        const res = mergeInventory(d.items);
+        toast(`Інвентар оновлено: ${res.total} предметів${res.added ? `, нових ${res.added}` : ""}`); route(); return;
+      }
+      if (d.error === "private") { toast("Інвентар приватний — відкрийте його в налаштуваннях приватності Steam"); return; }
+      toast(d.error === "rate_limit" ? "Steam просить зачекати хвилину — спробуйте ще раз" : "Steam не відповів — спробуйте пізніше");
+    } catch { toast("Не вдалося зв'язатися із сервером"); }
+    return;
+  }
+  steamImportManual();
+}
+
+function steamImportManual() {
   modal(`<h3>Імпорт інвентаря зі Steam</h3>
     <p class="muted">Браузер не дозволяє сайту самому звернутися до Steam, тому імпорт у два кроки. Жодних паролів і ключів — лише публічний інвентар.</p>
     <div class="form"><span class="muted">1. Трейд-посилання або SteamID64</span><input class="input" id="s-id" placeholder="https://steamcommunity.com/tradeoffer/new/?partner=…"></div>
@@ -469,14 +550,8 @@ function steamImport() {
         if (!d || !d.marketable) continue;
         counts[d.market_hash_name] = (counts[d.market_hash_name] || 0) + Number(a.amount || 1);
       }
-      const my = store.get("my", []);
-      let added = 0;
-      for (const [n, q] of Object.entries(counts)) {
-        const ex = my.find(x => x.name === n);
-        if (ex) { if (ex.source === "steam") ex.qty = q; }
-        else { my.push({ name: n, qty: q, buy: null, added: Date.now() / 1000, source: "steam" }); added++; }
-      }
-      store.set("my", my); close(); toast(`Імпортовано: ${Object.keys(counts).length} предметів (нових ${added})`); route();
+      const res = mergeInventory(counts); const added = res.added;
+      close(); toast(`Імпортовано: ${Object.keys(counts).length} предметів (нових ${added})`); route();
     };
   });
 }
@@ -770,3 +845,5 @@ function pageDeals() {
   const maxAbs = Math.max(...res.months.map(m => Math.abs(m[3])), 1);
   $("#months").innerHTML = `<h3>Прибуток по місяцях</h3><div class="bars">${res.months.map(([m, , , p]) => `<div class="b"><span>${new Date(m + "-15").toLocaleDateString("uk-UA", { month: "long", year: "numeric" })}</span><div class="track"><div class="fill" style="width:${Math.abs(p) / maxAbs * 100}%;${p < 0 ? "background:var(--red)" : ""}"></div></div><span class="${cls(p)}">${money(p)}</span></div>`).join("")}</div>`;
 }
+
+init();
