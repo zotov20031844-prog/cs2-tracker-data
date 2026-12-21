@@ -462,8 +462,8 @@ function dealDialog(name, done) {
 async function pageMy() {
   const list = store.get("my", []);
   app.innerHTML = head("Мої скіни", "Зберігаються лише у вашому браузері",
-    `<span class="muted">Рахувати за</span><select class="input" id="my-src">${valueSources().map(([k, t]) => `<option value="${k}">${t}</option>`).join("")}</select>
-     ${store.get("steam_login", null) ? `<button class="btn steam" id="b-steam">${STEAM_SVG}<span>Оновити інвентар</span></button>` : steamButton()}<button class="btn" id="b-add">+ Додати вручну</button>
+    `<label class="row" style="gap:8px;flex-wrap:nowrap"><span class="muted">Рахувати за</span><select class="input" id="my-src">${valueSources().map(([k, t]) => `<option value="${k}">${t}</option>`).join("")}</select></label>
+     ${store.get("steam_login", null) ? `<button class="btn steam" id="b-steam">${STEAM_SVG}<span>Оновити інвентар</span></button>` : ""}<button class="btn" id="b-add">+ Додати вручну</button>
      <button class="btn ghost" id="b-exp">Резервна копія</button>`) +
     `<div class="grid kpis" id="kpis"></div>
      <div class="grid chart-card"><div class="card"><h3>Вартість портфеля <small>історія за ринковою ціною</small></h3><div class="chart-box" id="pchart" style="height:260px"></div></div>
