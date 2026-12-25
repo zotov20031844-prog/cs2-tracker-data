@@ -24,6 +24,9 @@ const W = {
   "Вартість: від дорогих до дешевих": "Value: high to low", "Вартість: від дешевих до дорогих": "Value: low to high",
   "За назвою (А–Я)": "By name (A–Z)", "Найновіші": "Newest", "Найдовше у вас": "Held longest",
   "Найбільше виросли за період": "Top gainers in period", "Найбільше впали за період": "Top losers in period",
+  "Зазвичай це скіни під захистом обміну. Додайте їх самі, щоб вони рахувались уже зараз: коли Steam їх відкриє, двічі не порахується.":
+    "These are usually trade-protected skins. Add them yourself to count them now; they won't be counted twice once Steam reveals them.",
+  "+ Додати прихований": "+ Add hidden", "Предмет з інвентаря Steam: кількість оновлюється сама. Якщо Steam ховає ще такі самі, впишіть загальну кількість.": "Item from your Steam inventory: quantity updates by itself. If Steam hides more of the same, enter the total.",
   "Зміна за": "Change over", "Вчора": "Yesterday", "10 днів": "10d", "Свої дати": "Custom dates", "з": "from", "до": "to",
   "Завантажую історію цін…": "Loading price history…", "Для цих дат немає ціни": "No price for these dates", "немає цін для цих дат": "no prices for these dates",
   "Для цього варіанта ціни історії немає, тому зміну рахую за ринковою ціною.": "There is no history for this price option, so changes use the market price.",
@@ -137,7 +140,7 @@ const P = [
   [/^(\d\d\.\d\d) – зараз$/, (m, a) => `${a} – now`],
   [/^Історія цін збирається з (.+), тому рахую з цього дня\.$/, (m, d) => `Price history starts on ${d}, so that day is used.`],
   [/^Ціна на кінець дня (.+?) → (?:ціна зараз|на кінець дня (.+?))\. Рахую скіни, які у вас є зараз\.$/, (m, a, b) => `End-of-day price ${a} → ${b ? `end-of-day ${b}` : "price now"}. Counts the skins you have now.`],
-  [/^Steam зараз приховує від сайтів (\d+) шт\. з вашого інвентаря\.$/, (m, n) => `Steam currently hides ${n} of your items from websites.`],
+  [/^Steam ховає від сайтів ще (\d+) шт\. з вашого інвентаря\.$/, (m, n) => `Steam hides ${n} more of your items from websites.`],
   [/^Показую інвентар з (.+) · оновлюю у фоні…$/, (m, t) => `Showing inventory from ${t} · updating…`],
   [/^було (.+) → зараз (.+)$/, (m, a, b) => `was ${a} → now ${b}`],
   [/^([-+]?[\d.]+%) від дня отримання$/, (m, p) => `${p} since you got it`],

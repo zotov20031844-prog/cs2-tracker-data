@@ -144,9 +144,9 @@ export function extras(d) {
   }
   return out.slice(0, 8);
 }
-// Медалі, монети тощо (назавжди не для продажу) пропускаємо. А от скін, який Steam ще тримає «немаркетабельним»
-// після трейд-бану чи покупки, лишаємо: його можна обміняти або він має тимчасове обмеження продажу.
-export const sellable = d => !!(d.marketable || d.tradable || Number(d.market_marketable_restriction) > 0);
+// Медалі, монети тощо (ні продати, ні обміняти) пропускаємо. Скін, який уже можна обміняти, лишаємо,
+// навіть якщо Steam ще не дозволяє його продати.
+export const sellable = d => !!(d.marketable || d.tradable);
 function countNew(data, counts, stick = {}) {
   const desc = new Map(data.descriptions.map(d => [`${d.classid}_${d.instanceid}`, d]));
   for (const a of data.assets) {

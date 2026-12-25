@@ -203,9 +203,18 @@ function mergeInventory(counts, stickers = {}) {
     const q = Math.max(1, Math.min(10000, parseInt(counts[n]) || 1));
     const ex = my.find(x => x.name === n);
     const st = Array.isArray(stickers[n]) ? stickers[n].slice(0, 200).map(a => a.filter(x => typeof x === "string").slice(0, 8)) : [];
-    if (ex) { if (ex.source === "steam") { if (q > ex.qty) added += q - ex.qty; ex.qty = q; ex.stickers = st; } }
-    else { my.push({ name: n, qty: q, buy: null, added: now, addPrice: S.byName.get(n)?.ref ?? null, source: "steam", stickers: st }); added++; }
+    if (ex) {
+      // sq — скільки бачить Steam, pend — скільки ви додали самі, бо Steam їх поки ховає (захист обміну).
+      // Коли Steam відкриває прихований скін, він переходить із pend у sq і не рахується двічі.
+      const was = ex.source === "steam" ? ex.sq ?? ex.qty : 0;
+      const pend = ex.source === "steam" ? ex.pend || 0 : ex.qty;
+      const more = Math.max(0, q - was);
+      Object.assign(ex, { sq: q, pend: Math.max(0, pend - more), stickers: st, source: "steam" });
+      ex.qty = ex.sq + ex.pend; added += more;
+    }
+    else { my.push({ name: n, qty: q, sq: q, pend: 0, buy: null, added: now, addPrice: S.byName.get(n)?.ref ?? null, source: "steam", stickers: st }); added++; }
   }
+  for (const x of my) if (x.source === "steam" && !names.has(x.name) && x.pend > 0) Object.assign(x, { source: "manual", qty: x.pend, sq: 0, pend: 0, stickers: [] });
   const kept = my.filter(x => x.source !== "steam" || names.has(x.name));   // продані предмети прибираємо
   store.set("my", kept);
   return { total: names.size, added, removed: my.length - kept.length };
@@ -563,7 +572,7 @@ function myDialog(name, done) {
       <span class="muted">Ціна купівлі за 1 шт., $</span><input class="input" id="m-b" type="number" min="0" step="0.01" value="${cur?.buy ?? ""}" placeholder="необов'язково">
       <span class="muted">Коли отримали</span><input class="input" id="m-d" type="date" max="${dateVal()}" value="${dateVal(cur?.added)}">
     </div>
-    ${cur?.source === "steam" ? `<p class="hint" style="margin-top:-8px">Предмет з інвентаря Steam: кількість оновлюється сама.</p>` : ""}
+    ${cur?.source === "steam" ? `<p class="hint" style="margin-top:-8px">Предмет з інвентаря Steam: кількість оновлюється сама. Якщо Steam ховає ще такі самі, впишіть загальну кількість.</p>` : ""}
     <div class="row"><button class="btn primary" id="m-ok">Зберегти</button>${cur ? `<button class="btn" id="m-del">Прибрати</button>` : ""}<button class="btn ghost" data-close>Скасувати</button></div>`,
   (bg, close) => {
     let chosen = name;
@@ -574,8 +583,14 @@ function myDialog(name, done) {
       const d = new Date($("#m-d", bg).value + "T12:00:00").getTime() / 1000;
       const added = isNaN(d) ? (cur?.added ?? Date.now() / 1000) : Math.min(d, Date.now() / 1000);
       const dateChanged = !cur || Math.abs(added - (cur.added || 0)) > 86400;
-      const next = store.get("my", []).filter(x => x.name !== chosen);
-      next.push({ name: chosen, qty, buy: isNaN(buy) || buy < 0 ? null : buy, added, addPrice: dateChanged ? null : cur.addPrice ?? null, source: cur?.source || "manual" });
+      const all = store.get("my", []), next = all.filter(x => x.name !== chosen);
+      const same = name ? null : all.find(x => x.name === chosen);              // такий скін уже є — додаємо ще штуки, а не затираємо
+      if (same) next.push({ ...same, qty: same.qty + qty, ...(same.source === "steam" ? { sq: same.sq ?? same.qty, pend: (same.pend || 0) + qty } : {}), buy: same.buy ?? (isNaN(buy) || buy < 0 ? null : buy) });
+      else {
+        const sq = cur?.sq ?? cur?.qty ?? 0, steam = cur?.source === "steam";
+        next.push({ ...cur, name: chosen, qty: steam ? Math.max(sq, qty) : qty, ...(steam ? { sq, pend: Math.max(0, qty - sq) } : {}),
+          buy: isNaN(buy) || buy < 0 ? null : buy, added, addPrice: dateChanged ? null : cur.addPrice ?? null, source: cur?.source || "manual" });
+      }
       store.set("my", next); close(); toast("Збережено"); done?.();
     };
     $("#m-del", bg)?.addEventListener("click", () => { store.set("my", store.get("my", []).filter(x => x.name !== name)); close(); done?.(); });
@@ -628,6 +643,10 @@ function myNotice() {
   if (SYNC.busy || SYNC.waiting) return `<div class="note-bar"><div class="spinner"></div>Підтягую інвентар зі Steam… ${SYNC.waiting ? "Перший раз це займає до хвилини, далі — одразу." : ""}</div>`;
   if (s && !s.ok && s.error === "private") return `<div class="note-bar warn"><b>Інвентар прихований.</b>&nbsp;Відкрийте Steam → Профіль → Редагувати профіль → Приватність → «Інвентар: Публічний». Сайт перевірить ще раз сам.<div style="flex:1"></div><a class="btn sm" target="_blank" rel="noopener noreferrer" href="https://steamcommunity.com/my/edit/settings">Налаштування Steam ↗</a></div>`;
   if (s && !s.ok) return `<div class="note-bar warn">Steam зараз не відповідає. Показую збережений список, а інвентар підтягнеться сам, щойно Steam відповість.</div>`;
+  // скільки прихованих ще не додано вручну
+  const known = store.get("my", []).reduce((t, x) => t + (x.source === "steam" ? x.pend || 0 : x.qty), 0);
+  const left = (s?.hidden || 0) - known;
+  if (left > 0) return `<div class="note-bar"><div class="grow" style="flex:1"><b>Steam ховає від сайтів ще ${left} шт. з вашого інвентаря.</b> <span>Зазвичай це скіни під захистом обміну. Додайте їх самі, щоб вони рахувались уже зараз: коли Steam їх відкриє, двічі не порахується.</span></div><button class="btn sm" id="b-hidden">+ Додати прихований</button></div>`;
   return "";
 }
 
@@ -658,8 +677,9 @@ async function pageMy() {
      <div class="grid chart-card"><div class="card"><h3>Вартість портфеля <small id="pchart-sub"></small></h3><div class="chart-box" id="pchart" style="height:270px"></div></div>
      <div class="card" id="sellpanel"></div></div>
      <div class="card flush mt mytbl" id="tbl"></div>
-     ${loggedIn() ? `<p class="hint mt">${s?.hidden ? `<b>Steam зараз приховує від сайтів ${s.hidden} шт. з вашого інвентаря.</b> ` : ""}<span>Скіни під захистом обміну (7 днів) Steam показує лише власнику. Коли захист закінчиться, скін з’явиться тут сам, але Steam інколи відкриває його із запізненням. Щоб не чекати, додайте скін кнопкою «+ Додати вручну».</span></p>` : ""}` + foot();
+     ${loggedIn() ? `<p class="hint mt"><span>Скіни під захистом обміну (7 днів) Steam показує лише власнику. Коли захист закінчиться, скін з’явиться тут сам, але Steam інколи відкриває його із запізненням. Щоб не чекати, додайте скін кнопкою «+ Додати вручну».</span></p>` : ""}` + foot();
   $("#b-add").onclick = () => myDialog(null, route);
+  $("#b-hidden")?.addEventListener("click", () => myDialog(null, route));
   const pickSrc = v => { store.set("my_src", v); route(); };
   if (!list.length) {
     $("#kpis").innerHTML = "";

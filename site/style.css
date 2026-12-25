@@ -577,6 +577,6 @@ footer.foot { color: var(--dim); font-size: 12.5px; margin-top: 36px; text-align
 /* «Мої скіни»: на вужчих екранах ховаємо міні-тренд, щоб «було → стало» помістилось без прокрутки */
 @media (max-width: 1500px) and (min-width: 721px) {
   .mytbl th[data-k="spark"], .mytbl td:has(> .spark) { display: none; }
-  .mytbl .t th, .mytbl .t td { padding-left: 9px; padding-right: 9px; }
-  .mytbl .name { min-width: 230px; }
+  .mytbl .t th, .mytbl .t td { padding-left: 8px; padding-right: 8px; }
+  .mytbl .name { min-width: 190px; } .mytbl .ph { width: 76px; height: 56px; }
 }
