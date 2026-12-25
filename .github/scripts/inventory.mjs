@@ -39,18 +39,23 @@ function extras(d) {
   }
   return out.slice(0, 8);
 }
-let start = null, ok = true;
+// Медалі, монети тощо (ні продати, ні обміняти) пропускаємо. Скін, який уже можна обміняти, лишаємо,
+// навіть якщо Steam ще не дозволяє його продати.
+const sellable = d => !!(d.marketable || d.tradable);
+let start = null, ok = true, total = 0, seen = 0;
 for (let page = 0; page < 10; page++) {
   const r = await get(`https://steamcommunity.com/inventory/${req.id}/730/2?l=english&count=2000` + (start ? `&start_assetid=${start}` : ""));
   if (r.status === 403 || r.status === 401) { result.error = "private"; ok = false; break; }
   if (!r.ok) { ok = false; break; }
   const data = await r.json().catch(() => null);
   if (!data) { result.error = "private"; ok = false; break; }
+  total = Math.max(total, Number(data.total_inventory_count) || 0);
+  seen += (data.assets || []).length;
   if (data.assets && data.descriptions) {
     const desc = new Map(data.descriptions.map(d => [`${d.classid}_${d.instanceid}`, d]));
     for (const a of data.assets) {
       const d = desc.get(`${a.classid}_${a.instanceid}`);
-      if (!d || !d.marketable) continue;
+      if (!d || !sellable(d)) continue;
       counts[d.market_hash_name] = (counts[d.market_hash_name] || 0) + Number(a.amount || 1);
       const e = extras(d);
       if (e.length) (stick[d.market_hash_name] ||= []).push(e);
@@ -59,7 +64,7 @@ for (let page = 0; page < 10; page++) {
   if (!data.more_items || !data.last_assetid) break;
   start = data.last_assetid;
 }
-if (ok) { result.items = counts; result.stickers = stick; }
+if (ok) { result.items = counts; result.stickers = stick; result.hidden = Math.max(0, total - seen); }
 if (!ok && !result.error) { console.log("Steam не відповів"); process.exit(1); }
 
 const r = await fetch("https://cs2tracker.pages.dev/api/inventory-push", {

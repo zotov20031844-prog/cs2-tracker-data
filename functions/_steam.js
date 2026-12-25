@@ -144,11 +144,14 @@ export function extras(d) {
   }
   return out.slice(0, 8);
 }
+// Медалі, монети тощо (ні продати, ні обміняти) пропускаємо. Скін, який уже можна обміняти, лишаємо,
+// навіть якщо Steam ще не дозволяє його продати.
+export const sellable = d => !!(d.marketable || d.tradable);
 function countNew(data, counts, stick = {}) {
   const desc = new Map(data.descriptions.map(d => [`${d.classid}_${d.instanceid}`, d]));
   for (const a of data.assets) {
     const d = desc.get(`${a.classid}_${a.instanceid}`);
-    if (!d || !d.marketable) continue;
+    if (!d || !sellable(d)) continue;
     counts[d.market_hash_name] = (counts[d.market_hash_name] || 0) + Number(a.amount || 1);
     const e = extras(d);
     if (e.length) (stick[d.market_hash_name] ||= []).push(e);
@@ -157,18 +160,21 @@ function countNew(data, counts, stick = {}) {
 
 async function inventoryNew(steamid, tries = 4) {
   const counts = {}, stick = {};
-  let start = null;
+  let start = null, total = 0, seen = 0;
   for (let page = 0; page < 10; page++) {
     const r = await steamGet(`https://steamcommunity.com/inventory/${steamid}/730/2?l=english&count=1000` + (start ? `&start_assetid=${start}` : ""), tries);
     if (r.status === 403 || r.status === 401) return { error: "private" };
     if (!r.ok) return { error: r.status === 429 ? "rate_limit" : "steam", status: r.status };
     const data = await r.json().catch(() => null);
     if (!data) return { error: "private" };
+    total = Math.max(total, Number(data.total_inventory_count) || 0);
+    seen += (data.assets || []).length;
     if (data.assets && data.descriptions) countNew(data, counts, stick);
     if (!data.more_items || !data.last_assetid) break;
     start = data.last_assetid;
   }
-  return { items: counts, stickers: stick };
+  // Steam рахує й приховані предмети (захист обміну), але в списку їх не віддає
+  return { items: counts, stickers: stick, hidden: Math.max(0, total - seen) };
 }
 
 async function inventoryLegacy(steamid) {
@@ -181,7 +187,7 @@ async function inventoryLegacy(steamid) {
   const desc = data.rgDescriptions || {};
   for (const a of Object.values(data.rgInventory || {})) {
     const d = desc[`${a.classid}_${a.instanceid}`];
-    if (!d || !d.marketable) continue;
+    if (!d || !sellable(d)) continue;
     counts[d.market_hash_name] = (counts[d.market_hash_name] || 0) + Number(a.amount || 1);
     const e = extras(d);
     if (e.length) (stick[d.market_hash_name] ||= []).push(e);
@@ -236,7 +242,7 @@ export async function inventoryPush(request, env) {
     for (const [n, q] of Object.entries(body.items).slice(0, 5000)) {
       if (typeof n === "string" && n.length <= 200) items[n] = Math.max(1, Math.min(100000, parseInt(q) || 1));
     }
-    rec = { items, stickers: cleanStickers(body.stickers, items), ts: Math.floor(Date.now() / 1000) };
+    rec = { items, stickers: cleanStickers(body.stickers, items), hidden: Math.max(0, Math.min(100000, parseInt(body.hidden) || 0)), ts: Math.floor(Date.now() / 1000) };
   }
   await env.INV.put(`inv:${body.id}`, JSON.stringify(rec), { expirationTtl: 30 * 86400 });
   await env.INV.delete(`disp:${body.id}`);
@@ -247,16 +253,16 @@ export async function inventory(steamid, ctx, env = {}) {
   const now = Math.floor(Date.now() / 1000);
   const saved = env.INV ? await env.INV.get(`inv:${steamid}`, "json").catch(() => null) : null;
   if (saved && now - saved.ts < 600) {                                   // свіже (до 10 хв) — віддаємо одразу
-    return saved.items ? json({ steamid, items: saved.items, stickers: saved.stickers || {}, ts: saved.ts }) : json({ error: saved.error || "private" });
+    return saved.items ? json({ steamid, items: saved.items, stickers: saved.stickers || {}, hidden: saved.hidden || 0, ts: saved.ts }) : json({ error: saved.error || "private" });
   }
   // є збережений список і працює запасний шлях — віддаємо його одразу, а свіжий підтягуємо у фоні
   if (saved?.items && relayReady(env)) {
     if (!(await env.INV.get(`disp:${steamid}`))) {
       const ok = await dispatch(env, steamid).catch(() => false);
       if (ok) await env.INV.put(`disp:${steamid}`, "1", { expirationTtl: 120 });
-      else return json({ steamid, items: saved.items, stickers: saved.stickers || {}, ts: saved.ts, stale: true });
+      else return json({ steamid, items: saved.items, stickers: saved.stickers || {}, hidden: saved.hidden || 0, ts: saved.ts, stale: true });
     }
-    return json({ steamid, items: saved.items, stickers: saved.stickers || {}, ts: saved.ts, stale: true, pending: true });
+    return json({ steamid, items: saved.items, stickers: saved.stickers || {}, hidden: saved.hidden || 0, ts: saved.ts, stale: true, pending: true });
   }
   const fresh = await cached(`inventory/${steamid}`, 300, ctx, async () => {
     let res = await inventoryNew(steamid, relayReady(env) ? 1 : 4);
@@ -268,8 +274,8 @@ export async function inventory(steamid, ctx, env = {}) {
     return res;
   });
   if (fresh.items) {
-    if (env.INV) ctx.waitUntil(env.INV.put(`inv:${steamid}`, JSON.stringify({ items: fresh.items, stickers: fresh.stickers || {}, ts: fresh.ts }), { expirationTtl: 30 * 86400 }));
-    return json({ steamid: fresh.steamid, items: fresh.items, stickers: fresh.stickers || {}, ts: fresh.ts });
+    if (env.INV) ctx.waitUntil(env.INV.put(`inv:${steamid}`, JSON.stringify({ items: fresh.items, stickers: fresh.stickers || {}, hidden: fresh.hidden || 0, ts: fresh.ts }), { expirationTtl: 30 * 86400 }));
+    return json({ steamid: fresh.steamid, items: fresh.items, stickers: fresh.stickers || {}, hidden: fresh.hidden || 0, ts: fresh.ts });
   }
   if (fresh.error === "private") return json({ error: "private" });
   if (relayReady(env)) {
@@ -277,10 +283,10 @@ export async function inventory(steamid, ctx, env = {}) {
     if (!(await env.INV.get(`disp:${steamid}`))) {
       const ok = await dispatch(env, steamid).catch(() => false);
       if (ok) await env.INV.put(`disp:${steamid}`, "1", { expirationTtl: 120 });
-      else return saved?.items ? json({ steamid, items: saved.items, stickers: saved.stickers || {}, ts: saved.ts, stale: true }) : json({ error: "relay" });
+      else return saved?.items ? json({ steamid, items: saved.items, stickers: saved.stickers || {}, hidden: saved.hidden || 0, ts: saved.ts, stale: true }) : json({ error: "relay" });
     }
-    return saved?.items ? json({ steamid, items: saved.items, stickers: saved.stickers || {}, ts: saved.ts, stale: true, pending: true }) : json({ pending: true });
+    return saved?.items ? json({ steamid, items: saved.items, stickers: saved.stickers || {}, hidden: saved.hidden || 0, ts: saved.ts, stale: true, pending: true }) : json({ pending: true });
   }
-  if (saved?.items) return json({ steamid, items: saved.items, stickers: saved.stickers || {}, ts: saved.ts, stale: true });
+  if (saved?.items) return json({ steamid, items: saved.items, stickers: saved.stickers || {}, hidden: saved.hidden || 0, ts: saved.ts, stale: true });
   return json(fresh);
 }
