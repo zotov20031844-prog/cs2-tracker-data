@@ -4,6 +4,7 @@ import {
   MARKET_TITLES, MARKET_KIND, MARKET_LINKS, WEARS, WEAR_UA, WEAR_SHORT, WEAR_FLOATS, RARITY_UA, TYPE_UA,
   CUR, loadRate, money, pct, cls, store,
 } from "./data.js";
+import { seriesFor, resolvePeriod, change, priceAt, points, sumPoints, addDays, dayOf } from "./period.js";
 import { lang, setLang, startI18n } from "./i18n.js";
 import { DEFAULT_FEES, sellOptions, dealVerdict, tradeup, nextRarity, RARITY_ORDER, fifoPnl, watchStatus } from "./calc.js";
 import {
@@ -60,12 +61,13 @@ async function steamProfile(id) {
 // аватарка лише з серверів Steam
 const safeAvatar = u => (typeof u === "string" && /^https:\/\/([\w-]+\.)*steamstatic\.com\/[\w./-]+$/.test(u) ? u : "");
 
+const syncTime = t => new Date(t * 1000).toLocaleString("uk-UA", { ...(Date.now() / 1000 - t > 12 * 3600 ? { day: "2-digit", month: "2-digit" } : {}), hour: "2-digit", minute: "2-digit" });
 function syncText() {
   const s = store.get("steam_sync", null);
   if ((SYNC.busy || SYNC.waiting) && !s?.ok) return "Підтягую інвентар зі Steam…";
-  if ((SYNC.busy || SYNC.waiting) && s?.ok) return `Показую інвентар з ${new Date(s.t * 1000).toLocaleTimeString("uk-UA", { hour: "2-digit", minute: "2-digit" })} · оновлюю у фоні…`;
+  if ((SYNC.busy || SYNC.waiting) && s?.ok) return `Показую інвентар з ${syncTime(s.t)} · оновлюю у фоні…`;
   if (!s) return "Інвентар ще не завантажено";
-  const t = new Date(s.t * 1000).toLocaleTimeString("uk-UA", { hour: "2-digit", minute: "2-digit" });
+  const t = syncTime(s.t);
   return s.ok ? `Інвентар оновлено о ${t}` : `Steam не відповів о ${t}, спробую ще`;
 }
 
@@ -144,7 +146,7 @@ async function steamSync(force = false) {
   const id = loggedIn();
   if (!id || !SERVER || SYNC.busy) return;
   const last = store.get("steam_sync", null);
-  if (!force && last?.ok && Date.now() / 1000 - last.t < 600) return;      // частіше ніж раз на 10 хв не треба
+  if (!force && last?.ok && !last.stale && Date.now() / 1000 - (last.checked || last.t) < 600) return;      // частіше ніж раз на 10 хв не треба
   const wasWaiting = SYNC.waiting;
   SYNC.busy = true; renderSteamBox(); if (!wasWaiting) refreshMy();
   let res = null;
@@ -161,14 +163,17 @@ async function steamSync(force = false) {
   }
   if (res && res.items && typeof res.items === "object") {
     const m = mergeInventory(res.items, res.stickers && typeof res.stickers === "object" ? res.stickers : {});
-    store.set("steam_sync", { t: Math.floor(Date.now() / 1000), ok: true, count: m.total, stale: !!res.stale });
-    if (m.added && !force) toast(`Нові предмети в інвентарі: ${m.added}`);
+    const nowS = Math.floor(Date.now() / 1000);
+    // t — коли Steam справді віддав список (а не коли його показав браузер), checked — коли ми питали востаннє
+    store.set("steam_sync", { t: Number(res.ts) || nowS, checked: nowS, ok: true, count: m.total, stale: !!res.stale,
+      hidden: Math.max(0, parseInt(res.hidden) || 0) });
+    if (m.added && last?.ok) toast(`Нові предмети в інвентарі: ${m.added}`);
   }
   if (res?.pending) {
     // Steam заблокував сервер — інвентар завантажує запасний шлях (до хвилини). Тихо питаємо ще раз.
     SYNC.waiting = true;
     if (SYNC.tries++ < 20) { clearTimeout(SYNC.timer); SYNC.timer = setTimeout(() => steamSync(true), 8000); }
-    else SYNC.waiting = false;
+    else { SYNC.waiting = false; SYNC.tries = 0; }
     renderSteamBox(); if (!wasWaiting || res.items) refreshMy();
     return;
   } else if (res?.items) {
@@ -183,7 +188,11 @@ async function steamSync(force = false) {
   }
   renderSteamBox(); refreshMy();
 }
-function refreshMy() { if (location.hash.startsWith("#/my")) route(); }
+// сайт може бути відкритий годинами: перевіряємо інвентар кожні 15 хв і щойно ви повернулись на вкладку
+setInterval(() => { if (!document.hidden && !SYNC.waiting) steamSync(); }, 15 * 60e3);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && S.ts && !SYNC.waiting) steamSync(); });
+function refreshMy() { if ($(".modal-bg")) return;                       // не перемальовуємо сторінку під відкритим діалогом
+  if (location.hash.startsWith("#/my")) route(); }
 
 function mergeInventory(counts, stickers = {}) {
   const my = store.get("my", []);
@@ -194,7 +203,7 @@ function mergeInventory(counts, stickers = {}) {
     const q = Math.max(1, Math.min(10000, parseInt(counts[n]) || 1));
     const ex = my.find(x => x.name === n);
     const st = Array.isArray(stickers[n]) ? stickers[n].slice(0, 200).map(a => a.filter(x => typeof x === "string").slice(0, 8)) : [];
-    if (ex) { if (ex.source === "steam") { ex.qty = q; ex.stickers = st; } }
+    if (ex) { if (ex.source === "steam") { if (q > ex.qty) added += q - ex.qty; ex.qty = q; ex.stickers = st; } }
     else { my.push({ name: n, qty: q, buy: null, added: now, addPrice: S.byName.get(n)?.ref ?? null, source: "steam", stickers: st }); added++; }
   }
   const kept = my.filter(x => x.source !== "steam" || names.has(x.name));   // продані предмети прибираємо
@@ -608,7 +617,7 @@ const MY_SORTS = [
   ["value:desc", "Вартість: від дорогих до дешевих"], ["value:asc", "Вартість: від дешевих до дорогих"],
   ["since:desc", "Найбільше виросли, відколи у вас"], ["since:asc", "Найбільше впали, відколи у вас"],
   ["held:desc", "Найдовше у вас"], ["held:asc", "Найновіші"],
-  ["c24:desc", "Зміна за 24 год"], ["name:asc", "За назвою (А–Я)"],
+  ["per:desc", "Найбільше виросли за період"], ["per:asc", "Найбільше впали за період"], ["name:asc", "За назвою (А–Я)"],
 ];
 
 function myNotice() {
@@ -644,11 +653,12 @@ async function pageMy() {
      ${select("my-sort", MY_SORTS, sort)}
      <button class="btn" id="b-add">+ Додати вручну</button>`) +
     myNotice() +
-    `<div class="grid kpis" id="kpis"></div>
-     <div class="grid chart-card"><div class="card"><h3>Вартість портфеля <small>за ринковою ціною</small></h3><div class="chart-box" id="pchart" style="height:270px"></div></div>
+    `${list.length ? `<div class="period" id="period"></div>` : ""}
+     <div class="grid kpis" id="kpis"></div>
+     <div class="grid chart-card"><div class="card"><h3>Вартість портфеля <small id="pchart-sub"></small></h3><div class="chart-box" id="pchart" style="height:270px"></div></div>
      <div class="card" id="sellpanel"></div></div>
-     <div class="card flush mt" id="tbl"></div>
-     ${loggedIn() ? `<p class="hint mt">Предмети з трейд-баном Steam показує лише власнику, тому сайт їх не бачить. Їх можна додати кнопкою «+ Додати вручну» (вони позначаться ✎).</p>` : ""}` + foot();
+     <div class="card flush mt mytbl" id="tbl"></div>
+     ${loggedIn() ? `<p class="hint mt">${s?.hidden ? `<b>Steam зараз приховує від сайтів ${s.hidden} шт. з вашого інвентаря.</b> ` : ""}<span>Скіни під захистом обміну (7 днів) Steam показує лише власнику. Коли захист закінчиться, скін з’явиться тут сам, але Steam інколи відкриває його із запізненням. Щоб не чекати, додайте скін кнопкою «+ Додати вручну».</span></p>` : ""}` + foot();
   $("#b-add").onclick = () => myDialog(null, route);
   const pickSrc = v => { store.set("my_src", v); route(); };
   if (!list.length) {
@@ -659,6 +669,7 @@ async function pageMy() {
     srcPicker($("#my-src"), src, pickSrc);
     return;
   }
+  const tblEl = $("#tbl");
   const val = r => valueOf(r, src);
   const items = list.map(x => ({ ...x, r: S.byName.get(x.name) })).filter(x => x.r);
   const qtyAll = items.reduce((t, x) => t + x.qty, 0);
@@ -668,21 +679,45 @@ async function pageMy() {
   const stickersAll = items.reduce((t, x) => t + stickerSum(x), 0);
   const sum = f => items.reduce((t, x) => t + (f(x) || 0) * x.qty, 0);
   const total = sum(x => val(x.r));
-  const prev24 = sum(x => (x.r.c24 != null ? (val(x.r) ?? 0) / (1 + x.r.c24 / 100) : val(x.r)));
   const sellAll = sum(x => x.r.sell);
   const withBuy = items.filter(x => x.buy != null);
   const invested = withBuy.reduce((t, x) => t + x.buy * x.qty, 0);
   const nowBought = withBuy.reduce((t, x) => t + (val(x.r) ?? 0) * x.qty, 0);
-  const sinceOf = x => (x.addPrice && x.r.ref ? (x.r.ref / x.addPrice - 1) * 100 : null);
-  const withSince = items.filter(x => sinceOf(x) != null);
-  const sinceThen = withSince.reduce((t, x) => t + x.addPrice * x.qty, 0), sinceNow = withSince.reduce((t, x) => t + x.r.ref * x.qty, 0);
-  $("#kpis").innerHTML =
+
+  // «було → стало» рахуємо в тій самій ціні, що вибрана в «Рахувати за» (якщо для неї є історія, інакше — ринкова ціна)
+  const key = seriesFor(src);
+  const nowOf = x => (key === "ref" ? x.r.ref : x.r.p[S.markets.indexOf(key)]) ?? null;
+  const today = dayOf(S.ts * 1000);
+  let period = null, firstDay = null, loaded = false;
+  const calc = () => {
+    period = resolvePeriod(store.get("my_period", { kind: "24h" }), today, firstDay);
+    for (const x of items) {
+      x.per = x.h ? change(x.h, key, period, nowOf(x), S.ts) : null;
+      const was = x.h ? priceAt(x.h, key, Math.max(x.added, Date.parse(firstDay + "T23:00:00Z") / 1000)) : null, is = nowOf(x);
+      x.since = was && is != null ? { was, is, diff: is - was, pct: (is / was - 1) * 100 } : null;
+    }
+  };
+  const total2 = f => {                                   // підсумок «було → стало» для всіх скінів, де є обидві ціни
+    const l = items.filter(f); if (!l.length) return null;
+    const was = l.reduce((t, x) => t + f(x).was * x.qty, 0), is = l.reduce((t, x) => t + f(x).is * x.qty, 0);
+    return { was, is, diff: is - was, pct: (is / was - 1) * 100, n: l.length };
+  };
+  const signed = v => (v > 0 ? "+" : "") + money(v);
+  const wasNow = c => (c ? `<div class="wasnow"><span class="wn1"><span>${money(c.was)}</span> <i>→</i> <b>${money(c.is)}</b></span><span class="wn2 ${cls(c.pct)}">${signed(c.diff)} · ${pct(c.pct)}</span></div>`
+    : `<span class="muted" title="${loaded ? "Для цих дат немає ціни" : "Завантажую історію цін…"}">${loaded ? "—" : "…"}</span>`);
+  const dm = d => d.slice(8, 10) + "." + d.slice(5, 7);
+  const perName = () => (period.hours24 ? "24 год" : `${dm(period.from)} – ${period.live ? "зараз" : dm(period.to)}`);
+  const drawKpis = () => {
+    const per = total2(x => x.per), since = total2(x => x.since);
+    const kChange = (cap, c) => kpi(cap, c ? signed(c.diff) : loaded ? "—" : "…", c ? `${money(c.was)} → ${money(c.is)} · ${pct(c.pct)}` : loaded ? "немає цін для цих дат" : "Завантажую історію цін…", c ? cls(c.pct) : "muted");
+    $("#kpis").innerHTML =
     kpi("Вартість", money(total), `${qtyAll} предметів · ${esc(srcTitle(src).toLowerCase())}${stickersAll ? ` · наліпки окремо ${money(stickersAll)}` : ""}`) +
-    kpi("За день", (total - prev24 >= 0 ? "+" : "") + money(total - prev24), pct(prev24 ? (total / prev24 - 1) * 100 : null), cls(total - prev24)) +
+    kChange(`За період: ${perName()}`, per) +
     kpi("Продати все одразу", money(sellAll), "найвищі ордери на купівлю, до комісії") +
     (withBuy.length
       ? kpi("Прибуток від покупки", (nowBought - invested >= 0 ? "+" : "") + money(nowBought - invested), `${pct(invested ? (nowBought / invested - 1) * 100 : null)} від вкладених ${money(invested)}`, cls(nowBought - invested))
-      : kpi("Відколи у вас", withSince.length ? (sinceNow - sinceThen >= 0 ? "+" : "") + money(sinceNow - sinceThen) : "—", withSince.length ? `${pct((sinceNow / sinceThen - 1) * 100)} від дня отримання` : "з’явиться, щойно буде історія цін", cls(sinceNow - sinceThen)));
+      : kChange("Відколи у вас", since));
+  };
   const top = [...items].sort((a, b) => (b.r.ref || 0) - (a.r.ref || 0))[0];
   const offers = S.markets.filter(m => !["csmoney", "lootfarm"].includes(m)).map(m => [m, sellNet(top.r, m)]).filter(([, v]) => v).sort((a, b) => b[1] - a[1]).slice(0, 6);
   const maxO = offers[0]?.[1] || 1;
@@ -694,44 +729,60 @@ async function pageMy() {
     { key: "qty", title: "К-сть", sort: x => x.qty, html: x => x.qty },
     { key: "held", title: "У вас", sort: x => -x.added, html: x => `<span title="з ${new Date(x.added * 1000).toLocaleDateString("uk-UA")}">${daysSince(x.added)} ${daysWord(daysSince(x.added))}</span>${x.source === "manual" ? ` <span class="muted" title="додано вручну">✎</span>` : ""}` },
     { key: "price", title: "Ціна", sort: x => val(x.r), html: x => `<b>${money(val(x.r))}</b>` },
-    { key: "c24", title: "24 год", sort: x => x.r.c24, html: x => chg(x.r.c24) },
-    { key: "since", title: "Відколи у вас", sort: sinceOf, html: x => (sinceOf(x) != null ? `<span title="було ${money(x.addPrice)} → зараз ${money(x.r.ref)}">${chg(sinceOf(x))}</span>` : `<span class="muted">—</span>`) },
+    { key: "per", title: "", sort: x => x.per?.pct ?? null, html: x => wasNow(x.per) },
+    { key: "since", title: "Відколи у вас", sort: x => x.since?.pct ?? null, html: x => wasNow(x.since) },
     { key: "spark", title: "Тренд", html: x => spark(x.r.sp) },
     { key: "value", title: "Вартість", sort: x => (val(x.r) || 0) * x.qty, html: x => `<b>${money((val(x.r) || 0) * x.qty)}</b>` },
     { key: "pnl", title: "Прибуток", sort: x => (x.buy != null ? ((val(x.r) || 0) - x.buy) * x.qty : null),
       html: x => (x.buy != null ? `<span class="${cls((val(x.r) || 0) - x.buy)}">${money(((val(x.r) || 0) - x.buy) * x.qty)}</span>` : `<span class="muted">—</span>`) },
     { key: "x", title: "", html: () => `<span class="x" data-act="edit" title="Ціна купівлі, дата, кількість">✎</span>` },
   ];
-  const [sk, sd] = sort.split(":");
-  const table = sortableTable($("#tbl"), items, cols, { sortKey: sk, desc: sd === "desc", pageSize: 200,
-    onRow: (x, e) => (e.target.closest("[data-act=edit]") ? myDialog(x.name, route) : (location.hash = itemHref(x.name))) });
-  const wireEdit = () => $$("#tbl [data-act=edit]").forEach(el => el.addEventListener("click", e => { const tr = e.target.closest("tr"); myDialog(items[+tr.dataset.i].name, route); }));
-  wireEdit();
-  $("#my-sort").onchange = () => { const v = $("#my-sort").value, [k, d] = v.split(":"); store.set("my_sort", v); table.setSort(k, d === "desc"); wireEdit(); };
+  const drawTable = () => {
+    cols.find(c => c.key === "per").title = `Зміна: ${perName()}`;
+    const [sk, sd] = $("#my-sort").value.split(":");
+    sortableTable($("#tbl"), items, cols, { sortKey: sk, desc: sd === "desc", pageSize: 200, onRow: x => (location.hash = itemHref(x.name)) });
+  };
+  $("#tbl").onclick = e => { const el = e.target.closest("[data-act=edit]"); if (el) myDialog(items[+el.closest("tr").dataset.i].name, route); };
+  $("#my-sort").onchange = () => { store.set("my_sort", $("#my-sort").value); drawTable(); };
 
-  // історія: графік портфеля + ціна в день отримання для «Відколи у вас»
-  try {
-    const shards = [...new Set(items.map(x => shardOf(x.name)))];
-    await Promise.all(shards.map(loadShard));
-    const hs = await Promise.all(items.map(x => history(x.name)));
-    const byT = new Map();
-    let filled = false;
-    const saved = store.get("my", []);
-    hs.forEach((h, k) => {
-      const pts = seriesPoints(h, "ref", 99999);
-      for (const [t, v] of pts) byT.set(t, (byT.get(t) || 0) + v * items[k].qty);
-      const x = items[k];
-      if (!x.addPrice && pts.length) {
-        const t0 = x.added * 1000;
-        const near = pts.reduce((b, p) => (Math.abs(p[0] - t0) < Math.abs(b[0] - t0) ? p : b), pts[0]);
-        const rec = saved.find(y => y.name === x.name);
-        if (rec && near[1]) { rec.addPrice = near[1]; x.addPrice = near[1]; filled = true; }
-      }
-    });
-    if (filled && document.body.contains($("#pchart"))) { store.set("my", saved); route(); return; }
-    const pts = [...byT.entries()].sort((a, b) => a[0] - b[0]);
-    if (document.body.contains($("#pchart"))) lineChart($("#pchart"), [{ label: "Портфель", color: accent(), fill: true, points: pts }]);
-  } catch { if ($("#pchart")) $("#pchart").innerHTML = `<div class="empty">Не вдалося завантажити історію.</div>`; }
+  const drawChart = () => {
+    if (!loaded) return;
+    $("#pchart-sub").textContent = `${SERIES_TITLES[key]} · ${perName()}`;
+    lineChart($("#pchart"), [{ label: "Портфель", color: accent(), fill: true,
+      points: sumPoints(items.filter(x => x.h).map(x => ({ qty: x.qty, pts: points(x.h, key, period, nowOf(x), S.ts) }))) }]);
+  };
+
+  // вибір періоду
+  const drawPeriod = () => {
+    const sel = store.get("my_period", { kind: "24h" });
+    const id = sel.kind === "days" ? "d" + sel.n : sel.kind;
+    const set = v => { store.set("my_period", v); update(); };
+    const opts = [["24h", "24 год"], ["yesterday", "Вчора"], ["d7", "7 днів"], ["d10", "10 днів"], ["d30", "30 днів"], ["custom", "Свої дати"]];
+    const notes = [];
+    if (loaded && period.clamped) notes.push(`Історія цін збирається з ${dm(firstDay)}, тому рахую з цього дня.`);
+    if (key === "ref" && src !== "ref") notes.push("Для цього варіанта ціни історії немає, тому зміну рахую за ринковою ціною.");
+    if (!period.hours24) notes.push(`Ціна на кінець дня ${dm(period.from)} → ${period.live ? "ціна зараз" : `на кінець дня ${dm(period.to)}`}. Рахую скіни, які у вас є зараз.`);
+    const lim = `${firstDay ? `min="${firstDay}"` : ""} max="${today}"`;
+    $("#period").innerHTML = `<span class="cap">Зміна за</span><div class="seg" id="per-seg">${opts.map(([k, t]) => `<button data-k="${k}" class="${k === id ? "on" : ""}">${t}</button>`).join("")}</div>
+      ${id === "custom" ? `<div class="dates"><label>з <input class="input" type="date" id="per-from" ${lim} value="${sel.from}"></label><label>до <input class="input" type="date" id="per-to" ${lim} value="${sel.to}"></label></div>` : ""}
+      ${notes.length ? `<div class="hint">${notes.map(n => `<span>${n}</span>`).join(" ")}</div>` : ""}`;
+    $$("#per-seg button").forEach(b => (b.onclick = () => {
+      const k = b.dataset.k;
+      set(k === "custom" ? { kind: "custom", from: period.from, to: period.to } : k[0] === "d" ? { kind: "days", n: +k.slice(1) } : { kind: k });
+    }));
+    const pick = () => { const from = $("#per-from").value, to = $("#per-to").value; if (from && to) set({ kind: "custom", from, to }); };
+    if (id === "custom") { $("#per-from").onchange = pick; $("#per-to").onchange = pick; }
+  };
+  const update = () => { calc(); drawPeriod(); drawKpis(); drawTable(); drawChart(); };
+  update();
+
+  // історія цін потрібних скінів (після першого разу береться з пам'яті сторінки)
+  const results = await Promise.allSettled(items.map(x => history(x.name)));
+  if (!document.body.contains(tblEl)) return;
+  results.forEach((r, k) => { if (r.status === "fulfilled") { items[k].h = r.value; firstDay ??= r.value.days[0]; } });
+  if (!firstDay) { $("#pchart").innerHTML = `<div class="empty">Не вдалося завантажити історію.</div>`; loaded = true; firstDay = today; update(); return; }
+  loaded = true;
+  update();
 }
 
 // ================================================================== Бажане

@@ -157,6 +157,14 @@ select.input { padding-right: 34px; appearance: none; -webkit-appearance: none; 
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%238b8a95' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M2 4l4 4 4-4'/%3E%3C/svg%3E");
   background-repeat: no-repeat; background-position: right 12px center; }
 textarea.input { height: auto; padding: 10px 13px; }
+input[type="date"].input { color-scheme: dark; }
+.period { display: flex; align-items: center; gap: 10px 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.period .cap { color: var(--muted); font-size: 13px; }
+.period .dates { display: flex; gap: 10px; flex-wrap: wrap; } .period .dates label { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.period .hint { flex-basis: 100%; }
+.wasnow { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.wasnow .wn1 { color: var(--muted); } .wasnow .wn1 b { color: var(--text); font-weight: 650; } .wasnow i { font-style: normal; color: var(--dim); }
+.wasnow .wn2 { font-size: 12.5px; font-weight: 650; }
 .input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(255, 122, 26, .16); }
 select.input option { background: #17181c; }
 .input.search { flex: 1; min-width: 220px; padding-left: 38px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%238b8a95' stroke-width='2'%3E%3Ccircle cx='7' cy='7' r='5'/%3E%3Cpath d='M11 11l4 4'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: 13px center; }
@@ -531,6 +539,8 @@ footer.foot { color: var(--dim); font-size: 12.5px; margin-top: 36px; text-align
   .t td .net { justify-content: flex-start; flex-wrap: wrap; gap: 4px 6px; }
   .t td .net > * { white-space: nowrap; }
   .t td:empty { display: none; }
+  .t td .wasnow { align-items: flex-start; } .t td:has(.wasnow) { grid-column: span 3; }
+  .period .dates { width: 100%; } .period .dates label { flex: 1 1 140px; } .period .dates .input { flex: 1; min-width: 0; }
   .t td .spark, .t td canvas, .t td svg.spark { max-width: 100%; }
   .t td input.input { width: 100%; }
   .cmp-table tbody tr { grid-template-columns: 1fr 1fr 1fr; }
@@ -563,3 +573,10 @@ footer.foot { color: var(--dim); font-size: 12.5px; margin-top: 36px; text-align
 /* на сенсорних екранах наведення не потрібне */
 @media (hover: none) { .t tbody tr:hover { background: none; } }
 @media (max-width: 1500px) and (min-width: 721px) { #sellbox .t td.l .muted { display: block; font-size: 12px; } #sellbox .t td { padding: 10px 10px; } }
+
+/* «Мої скіни»: на вужчих екранах ховаємо міні-тренд, щоб «було → стало» помістилось без прокрутки */
+@media (max-width: 1500px) and (min-width: 721px) {
+  .mytbl th[data-k="spark"], .mytbl td:has(> .spark) { display: none; }
+  .mytbl .t th, .mytbl .t td { padding-left: 9px; padding-right: 9px; }
+  .mytbl .name { min-width: 230px; }
+}
