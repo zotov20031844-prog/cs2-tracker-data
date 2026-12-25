@@ -218,7 +218,15 @@ async function dispatch(env, steamid) {
 }
 const relayReady = env => !!(env.INV && env.GH_TOKEN && env.PUSH_SECRET);
 
-function cleanStickers(st, items) {
+/** Лише розумні назви й кількості (дані приходять ззовні). */
+export function cleanItems(raw) {
+  const items = {};
+  for (const [n, q] of Object.entries(raw).slice(0, 5000)) {
+    if (typeof n === "string" && n.length <= 200 && n !== "__proto__") items[n] = Math.max(1, Math.min(100000, parseInt(q) || 1));
+  }
+  return items;
+}
+export function cleanStickers(st, items) {
   const out = {};
   if (!st || typeof st !== "object") return out;
   for (const [n, list] of Object.entries(st)) {
@@ -238,10 +246,7 @@ export async function inventoryPush(request, env) {
   if (body.error === "private") rec = { error: "private", ts: Math.floor(Date.now() / 1000) };
   else {
     if (!body.items || typeof body.items !== "object") return json({ error: "bad" }, 400);
-    const items = {};
-    for (const [n, q] of Object.entries(body.items).slice(0, 5000)) {
-      if (typeof n === "string" && n.length <= 200) items[n] = Math.max(1, Math.min(100000, parseInt(q) || 1));
-    }
+    const items = cleanItems(body.items);
     rec = { items, stickers: cleanStickers(body.stickers, items), hidden: Math.max(0, Math.min(100000, parseInt(body.hidden) || 0)), ts: Math.floor(Date.now() / 1000) };
   }
   await env.INV.put(`inv:${body.id}`, JSON.stringify(rec), { expirationTtl: 30 * 86400 });
