@@ -31,7 +31,7 @@ from ui.app_icon import draw_icon, make_app_icon
 from ui.theme import GREEN, MUTED, RED, apply_dark_theme
 
 APP_TITLE = "CS2 Skin Tracker"
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.1.2"
 SELFTEST = "--selftest" in sys.argv      # перевірка зібраного .exe: відкритись і закритись
 START_MINIMIZED = "--minimized" in sys.argv   # автозапуск з Windows: одразу біля годинника
 PAGE_KEY = "last_page"   # яку сторінку показати при наступному запуску

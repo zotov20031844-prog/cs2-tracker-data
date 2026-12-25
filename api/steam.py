@@ -4,6 +4,7 @@
 обміну Steam стороннім не показує). Якщо ви увійшли через Steam (api/steam_session.py)
 і завантажуєте СВІЙ інвентар — запит іде з вашим входом, і видно всі предмети.
 """
+import html
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -175,7 +176,20 @@ def _fetch_context(steamid, context, log):
         return assets, descriptions
 
 
-def fetch_inventory(steamid, log=print):
+STICKER_RE = re.compile(r'title="(Sticker|Charm|Patch): ([^"]{1,120})"')
+
+
+def attached(desc):
+    """Наліпки, брелоки й нашивки на предметі: ["Sticker | Crown (Foil)", …]."""
+    found = []
+    for line in desc.get("descriptions") or []:
+        if isinstance(line, dict):
+            found += [f"{kind} | {html.unescape(name)}"
+                      for kind, name in STICKER_RE.findall(str(line.get("value") or ""))]
+    return found[:8]
+
+
+def fetch_inventory(steamid, log=print, info=None):
     """Завантажити весь інвентар CS2 і згрупувати однакові предмети.
 
     Повертає список словників: market_hash_name, quantity, icon_url.
@@ -183,9 +197,11 @@ def fetch_inventory(steamid, log=print):
     з 2025 року кладе предмети після обміну, поки на них діє захист / трейд-бан.
     Предмети з тимчасовою забороною продажу (щойно отримані) теж рахуються, якщо для них
     відома ринкова ціна. Пропускаються лише ті, що не продаються взагалі (медалі, значки, монети).
+    info — словник, куди записується complete: чи віддав Steam обидва розділи.
     """
     assets, descriptions = _fetch_context(steamid, 2, log)
     protected = 0
+    complete = True
     try:
         time.sleep(PAUSE_BETWEEN_PAGES)
         extra_assets, extra_desc = _fetch_context(steamid, 16, log)
@@ -195,6 +211,7 @@ def fetch_inventory(steamid, log=print):
         assets += extra_assets
         descriptions.update(extra_desc)
     except SteamError:
+        complete = False
         log("Розділ «Trade Protected» Steam не віддав — показую звичайний інвентар.")
 
     known = _known_names()
@@ -216,8 +233,11 @@ def fetch_inventory(steamid, log=print):
         except (TypeError, ValueError):
             amount = 1
         entry = grouped.setdefault(name, {"market_hash_name": name, "quantity": 0,
-                                          "icon_url": desc.get("icon_url"), "assets": []})
+                                          "icon_url": desc.get("icon_url"), "assets": [], "stickers": []})
         entry["quantity"] += amount
+        on_item = attached(desc)
+        if on_item:
+            entry["stickers"].append(on_item)
         if asset.get("assetid"):
             entry["assets"].append({"assetid": str(asset["assetid"]),
                                     "hint": acquired_hint(desc)})
@@ -225,6 +245,8 @@ def fetch_inventory(steamid, log=print):
     log(f"Знайдено предметів: {len(assets)} (із захистом обміну: {protected}), "
         f"з них зі скінами для ринку: {sum(e['quantity'] for e in grouped.values())} "
         f"(пропущено {skipped}).")
+    if info is not None:
+        info["complete"] = complete
     return sorted(grouped.values(), key=lambda e: e["market_hash_name"])
 
 

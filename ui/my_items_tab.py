@@ -5,8 +5,8 @@ import time
 from datetime import datetime
 
 import pyqtgraph as pg
-from PySide6.QtCore import QDate, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QDate, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QDateEdit, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QFormLayout, QFrame, QHBoxLayout, QHeaderView,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QDateEdit, QDial
 
 import currency
 import db
-from api import steam, steam_session
+from api import site_sync, steam, steam_session
 from ui.chart_window import show_chart
 from api import ext_history, steam_history
 from ui.theme import GREEN, JUNK, MUTED, PORTFOLIO_LINE, RED, fill_brush, style_plot
@@ -131,6 +131,7 @@ class InventoryWorker(QThread):
     progress = Signal(str)
     succeeded = Signal(int, str)
     failed = Signal(str)
+    site = Signal(str)          # що вийшло з передачею списку на сайт
 
     def __init__(self, text):
         super().__init__()
@@ -140,7 +141,8 @@ class InventoryWorker(QThread):
         try:
             self.progress.emit("Визначаю SteamID…")
             steamid = steam.resolve_steam_id(self.text)
-            inventory = steam.fetch_inventory(steamid, log=self.progress.emit)
+            info = {}
+            inventory = steam.fetch_inventory(steamid, log=self.progress.emit, info=info)
             count = db.replace_steam_items(inventory)
             for market in db.MARKETS:
                 db.save_portfolio_snapshot(market=market)
@@ -150,6 +152,55 @@ class InventoryWorker(QThread):
             self.failed.emit(f"Неочікувана помилка під час завантаження інвентаря: {error}")
         else:
             self.succeeded.emit(count, steamid)
+            self.send_to_site(steamid, inventory, info)
+
+    def send_to_site(self, steamid, inventory, info):
+        """Передати список на сайт — лише свій інвентар, побачений з входом у Steam."""
+        if not site_sync.linked_steamid() or steam_session.current_steamid() != str(steamid):
+            return
+        if not info.get("complete"):
+            self.site.emit("Steam віддав не весь інвентар, тому на сайт поки не передаю.")
+            return
+        try:
+            sent = site_sync.push(steamid, inventory)
+        except site_sync.SiteSyncError as error:
+            self.site.emit(str(error))
+        except Exception as error:
+            self.site.emit(f"Не вдалося передати список на сайт: {error}")
+        else:
+            self.site.emit("Список передано на сайт." if sent else "")
+
+
+class LinkWorker(QThread):
+    """Підключення до сайту: чекає, поки ви підтвердите його в браузері, або відключає."""
+
+    done = Signal(bool, str)     # чи вдалося, текст
+
+    def __init__(self, unlink=False):
+        super().__init__()
+        self.unlink = unlink
+
+    def run(self):
+        try:
+            if self.unlink:
+                site_sync.unlink()
+                self.done.emit(True, "Сайт відключено, список на ньому стерто.")
+                return
+            problem = ""
+            for _ in range(60):                   # до 10 хвилин, кожні 10 секунд
+                for _ in range(20):
+                    if self.isInterruptionRequested():
+                        return
+                    self.msleep(500)
+                try:
+                    if site_sync.check_link():
+                        self.done.emit(True, "Сайт підключено. Завантажую інвентар і передаю його…")
+                        return
+                except site_sync.SiteSyncError as error:
+                    problem = str(error)
+            self.done.emit(False, problem or "Підключення не підтверджено на сайті. Натисніть кнопку ще раз.")
+        except Exception as error:
+            self.done.emit(False, str(error))
 
 
 class HeldWorker(QThread):
@@ -269,6 +320,8 @@ class MyItemsTab(QWidget):
         super().__init__(parent)
         self.inventory_worker = None
         self.held_worker = None
+        self.link_worker = None
+        self.quiet_load = False       # фонове оновлення: без вікон з помилками
         self.filling = False
         self.sparks = {}
         IconCache.instance().loaded.connect(lambda _url: self.table.viewport().update())
@@ -284,6 +337,8 @@ class MyItemsTab(QWidget):
         add_button.clicked.connect(self.add_manual)
         self.login_button = QPushButton()
         self.login_button.clicked.connect(self.toggle_steam_login)
+        self.site_button = QPushButton()
+        self.site_button.clicked.connect(self.toggle_site)
         delete_button = QPushButton("Видалити вибране")
         delete_button.clicked.connect(self.delete_selected)
 
@@ -292,6 +347,7 @@ class MyItemsTab(QWidget):
         top.addWidget(self.steam_input, 1)
         top.addWidget(self.load_button)
         top.addWidget(self.login_button)
+        top.addWidget(self.site_button)
         top.addSpacing(20)
         top.addWidget(add_button)
         top.addWidget(delete_button)
@@ -448,6 +504,12 @@ class MyItemsTab(QWidget):
 
         self.update_login_button()
         self.reload()
+
+        # Сайт підключено — самі оновлюємо інвентар раз на пів години (перевірка щохвилини)
+        self.site_timer = QTimer(self)
+        self.site_timer.setInterval(60_000)
+        self.site_timer.timeout.connect(self.site_tick)
+        self.site_timer.start()
 
     # ------------------------------------------------------------ відображення
 
@@ -667,12 +729,88 @@ class MyItemsTab(QWidget):
         else:
             self.chart_sub.setText(f"ціни {db.MARKETS[market]}")
 
+    # ------------------------------------------------------------ передача на сайт
+
+    def update_site_button(self):
+        waiting = bool(self.link_worker and self.link_worker.isRunning())
+        self.site_button.setEnabled(not waiting)
+        if waiting:
+            self.site_button.setText("Чекаю на сайт…")
+        elif site_sync.linked_steamid():
+            self.site_button.setText("Сайт підключено ✓")
+            when = site_sync.last_push()
+            sent = datetime.fromtimestamp(when).strftime("%d.%m %H:%M") if when else "ще не передано"
+            self.site_button.setToolTip(f"Список іде на cs2tracker.pages.dev, поки програма працює. "
+                                        f"Востаннє: {sent}. Натисніть, щоб відключити.")
+        else:
+            self.site_button.setText("Передавати на сайт")
+            self.site_button.setToolTip("Програма бачить і ті скіни, які Steam ховає від сайтів, "
+                                        "і передаватиме їх на cs2tracker.pages.dev.\n"
+                                        "Надсилаються лише назви, кількість і наліпки. Вхід у Steam лишається на цьому ПК.")
+
+    def toggle_site(self):
+        if self.link_worker and self.link_worker.isRunning():
+            return
+        if site_sync.linked_steamid():
+            answer = QMessageBox.question(self, "Сайт", "Відключити сайт? Програма більше не передаватиме "
+                                                        "список, а надісланий раніше буде стерто з сайту.")
+            if answer == QMessageBox.Yes:
+                self.start_link_worker(unlink=True)
+            return
+        if not steam_session.is_logged_in():
+            answer = QMessageBox.question(
+                self, "Передавати на сайт",
+                "Щоб бачити скіни, які Steam ховає від сайтів, програмі потрібен ваш вхід у Steam.\n\nУвійти зараз?")
+            if answer != QMessageBox.Yes:
+                return
+            self.toggle_steam_login()
+            if not steam_session.is_logged_in():
+                return
+        address, code = site_sync.new_link()
+        self.start_link_worker()
+        QDesktopServices.openUrl(QUrl(address))
+        self.status.setText(f"Відкрив сайт у браузері. Перевірте, що код там {code}, і натисніть «Підключити».")
+
+    def start_link_worker(self, unlink=False):
+        self.link_worker = LinkWorker(unlink)
+        self.link_worker.done.connect(self.on_link_done)
+        self.link_worker.finished.connect(self.update_site_button)
+        self.link_worker.start()
+        self.update_site_button()
+
+    def on_link_done(self, ok, text):
+        self.status.setText(text)
+        self.update_site_button()
+        if ok and site_sync.linked_steamid():
+            self.load_for_site()
+
+    def site_tick(self):
+        if site_sync.due() and steam_session.is_logged_in():
+            self.load_for_site()
+
+    def load_for_site(self):
+        """Тихо оновити свій інвентар; після завантаження він сам піде на сайт."""
+        steamid = steam_session.current_steamid()
+        if not steamid or (self.inventory_worker and self.inventory_worker.isRunning()):
+            return
+        site_sync.mark_try()
+        self.start_inventory_worker(steamid, quiet=True)
+
+    def on_site_result(self, text):
+        if text:
+            self.status.setText(text)
+        self.update_site_button()
+
     def shutdown(self):
         """Акуратно зупинити фонові потоки перед закриттям програми."""
         IconCache.instance().shutdown()
         if self.held_worker and self.held_worker.isRunning():
             self.held_worker.requestInterruption()
             self.held_worker.wait(3000)
+        self.site_timer.stop()
+        if self.link_worker and self.link_worker.isRunning():
+            self.link_worker.requestInterruption()
+            self.link_worker.wait(3000)
         if self.inventory_worker and self.inventory_worker.isRunning():
             self.inventory_worker.terminate()
             self.inventory_worker.wait(3000)
@@ -740,6 +878,7 @@ class MyItemsTab(QWidget):
             self.start_held_worker(force=True)   # дотягнути ціну на цю дату
 
     def update_login_button(self):
+        self.update_site_button()
         steamid = steam_session.current_steamid()
         if steamid:
             self.login_button.setText("Вийти зі Steam")
@@ -789,12 +928,17 @@ class MyItemsTab(QWidget):
                                     "Вставте своє трейд-посилання, посилання на профіль Steam або SteamID64.")
             return
         db.set_setting(KEY_STEAM_ID, text)
+        self.start_inventory_worker(text)
+
+    def start_inventory_worker(self, text, quiet=False):
+        self.quiet_load = quiet
         self.load_button.setEnabled(False)
         self.load_button.setText("Завантаження…")
         self.inventory_worker = InventoryWorker(text)
         self.inventory_worker.progress.connect(self.status.setText)
         self.inventory_worker.succeeded.connect(self.on_inventory_loaded)
         self.inventory_worker.failed.connect(self.on_inventory_failed)
+        self.inventory_worker.site.connect(self.on_site_result)
         self.inventory_worker.finished.connect(self.on_inventory_finished)
         self.inventory_worker.start()
 
@@ -807,7 +951,9 @@ class MyItemsTab(QWidget):
 
     def on_inventory_failed(self, message):
         self.status.setText("Не вдалося завантажити інвентар: " + message.splitlines()[0])
-        QMessageBox.warning(self, "Інвентар Steam", message)
+        self.update_login_button()              # вхід міг застаріти
+        if not self.quiet_load:
+            QMessageBox.warning(self, "Інвентар Steam", message)
 
     def on_inventory_finished(self):
         self.load_button.setEnabled(True)
