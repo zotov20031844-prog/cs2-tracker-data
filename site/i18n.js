@@ -27,6 +27,7 @@ const W = {
   "Зазвичай це скіни під захистом обміну. Додайте їх самі, щоб вони рахувались уже зараз: коли Steam їх відкриє, двічі не порахується.":
     "These are usually trade-protected skins. Add them yourself to count them now; they won't be counted twice once Steam reveals them.",
   "+ Додати прихований": "+ Add hidden", "Предмет з інвентаря Steam: кількість оновлюється сама. Якщо Steam ховає ще такі самі, впишіть загальну кількість.": "Item from your Steam inventory: quantity updates by itself. If Steam hides more of the same, enter the total.",
+  "Додати вибрані": "Add selected", "Ці скіни вже є у вашому списку": "These skins are already in your list", "У посиланні немає відомих скінів": "No known skins in this link",
   "Зміна за": "Change over", "Вчора": "Yesterday", "10 днів": "10d", "Свої дати": "Custom dates", "з": "from", "до": "to",
   "Завантажую історію цін…": "Loading price history…", "Для цих дат немає ціни": "No price for these dates", "немає цін для цих дат": "no prices for these dates",
   "Для цього варіанта ціни історії немає, тому зміну рахую за ринковою ціною.": "There is no history for this price option, so changes use the market price.",
@@ -142,6 +143,7 @@ const P = [
   [/^Ціна на кінець дня (.+?) → (?:ціна зараз|на кінець дня (.+?))\. Рахую скіни, які у вас є зараз\.$/, (m, a, b) => `End-of-day price ${a} → ${b ? `end-of-day ${b}` : "price now"}. Counts the skins you have now.`],
   [/^Steam ховає від сайтів ще (\d+) шт\. з вашого інвентаря\.$/, (m, n) => `Steam hides ${n} more of your items from websites.`],
   [/^Показую інвентар з (.+) · оновлюю у фоні…$/, (m, t) => `Showing inventory from ${t} · updating…`],
+  [/^Додати скіни: (\d+) шт\.$/, (m, n) => `Add skins: ${n}`], [/^Додано: (\d+)$/, (m, n) => `Added: ${n}`],
   [/^було (.+) → зараз (.+)$/, (m, a, b) => `was ${a} → now ${b}`],
   [/^([-+]?[\d.]+%) від дня отримання$/, (m, p) => `${p} since you got it`],
   [/^Float цього скіна: (.+)$/, (m, v) => `Float range: ${v}`],

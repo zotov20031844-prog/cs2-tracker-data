@@ -139,6 +139,29 @@ function pageLogin(id) {
   steamSync(true);
 }
 
+// Посилання #/add/["назва","назва"] — додати кілька скінів одразу. Без підтвердження нічого не додається,
+// а скіни, які вже є в списку, пропускаються.
+function pageAddList(arg) {
+  location.replace("#/my");
+  let names = [];
+  try { names = JSON.parse(arg); } catch { /* зіпсоване посилання */ }
+  const have = new Set(store.get("my", []).map(x => x.name));
+  names = [...new Set(Array.isArray(names) ? names : [])].filter(n => typeof n === "string" && S.byName.has(n)).slice(0, 50);
+  const fresh = names.filter(n => !have.has(n));
+  if (!fresh.length) { toast(names.length ? "Ці скіни вже є у вашому списку" : "У посиланні немає відомих скінів"); return; }
+  modal(`<h3>Додати скіни: ${fresh.length} шт.</h3>
+    <div class="addlist">${fresh.map((n, i) => `<label class="chk"><input type="checkbox" data-i="${i}" checked>${nameCell(n)}<b>${money(S.byName.get(n).ref ?? S.byName.get(n).best)}</b></label>`).join("")}</div>
+    <div class="row"><button class="btn primary" id="al-ok">Додати вибрані</button><button class="btn ghost" data-close>Скасувати</button></div>`,
+  (bg, close) => {
+    $("#al-ok", bg).onclick = () => {
+      const picked = $$("input:checked", bg).map(x => fresh[+x.dataset.i]);
+      const my = store.get("my", []), now = Date.now() / 1000;
+      for (const n of picked) if (!my.some(x => x.name === n)) my.push({ name: n, qty: 1, buy: null, added: now, addPrice: S.byName.get(n).ref ?? null, source: "manual" });
+      store.set("my", my); close(); toast(`Додано: ${picked.length}`); route();
+    };
+  });
+}
+
 // ---------------------------------------------------------------- автоматичне підтягування інвентаря
 
 const SYNC = { busy: false, waiting: false, timer: null, tries: 0 };
@@ -222,7 +245,7 @@ function mergeInventory(counts, stickers = {}) {
 
 // ================================================================== маршрути
 
-const PAGES = { login: pageLogin, market: pageMarket, movers: pageMovers, item: pageItem, my: pageMy, watch: pageWatch,
+const PAGES = { login: pageLogin, add: pageAddList, market: pageMarket, movers: pageMovers, item: pageItem, my: pageMy, watch: pageWatch,
   cases: pageCases, compare: pageCompare, tools: pageTools, deals: pageDeals };
 
 function route() {
