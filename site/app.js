@@ -83,9 +83,11 @@ async function renderSteamBox() {
       <div class="user-menu"><div class="who">Ви ввійшли через Steam<br>${esc(syncText())}</div>
         <a href="#/my">${STEAM_SVG.replace("<svg", '<svg width="16" height="16"')} Мої скіни</a>
         <a href="https://steamcommunity.com/profiles/${id}" target="_blank" rel="noopener noreferrer">↗ Профіль у Steam</a>
+        ${s?.app ? `<a id="um-app" title="Програма на ПК передає повний список">⇄ Відключити програму (список о ${syncTime(s.app)})</a>` : ""}
         <a class="out" id="um-out">⎋ Вийти</a></div></div>`;
     const chip = $("#uchip");
     chip.onclick = e => { if (!e.target.closest(".user-menu")) chip.classList.toggle("open"); };
+    $("#um-app")?.addEventListener("click", disconnectApp);
     $("#um-out").onclick = () => {
       if (SERVER) fetch("/auth/logout", { method: "POST" }).catch(() => {});
       store.set("steam_login", null); store.set("steam_profile", null); store.set("steam_sync", null);
@@ -137,6 +139,50 @@ function pageLogin(id) {
   store.set("steam_login", id); store.set("steam_profile", null);
   renderSteamBox(); toast("Ви ввійшли через Steam");
   steamSync(true);
+  const wait = store.get("connect_wait", null);              // підключення програми чекало на вхід
+  if (wait && Date.now() / 1000 - wait.t < 900) location.replace("#/connect/" + wait.hash);
+}
+
+// ---------------------------------------------------------------- програма на ПК передає повний список
+// Програма відкриває #/connect/<відбиток ключа>. Підтвердження прив'язує її до вашого SteamID (functions/_applink.js).
+const APP_URL = "https://github.com/zotov20031844-prog/cs2-tracker-data/releases/latest";
+function pageConnect(hash) {
+  location.replace("#/my");
+  if (!/^[0-9a-f]{64}$/.test(hash)) { toast("Неправильне посилання програми"); return; }
+  if (!loggedIn()) {
+    store.set("connect_wait", { hash, t: Date.now() / 1000 });
+    modal(`<h3>Підключення програми</h3><p class="hint">Спершу увійдіть на сайті через Steam, тим самим акаунтом, що й у програмі.</p><div class="row">${steamButton()}<button class="btn ghost" data-close>Скасувати</button></div>`);
+    return;
+  }
+  store.set("connect_wait", null);
+  modal(`<h3>Підключити програму CS2 Skin Tracker?</h3>
+    <p class="hint">Програма на вашому ПК надсилатиме сюди список скінів разом із тими, які Steam ховає від сайтів. Надсилаються лише назви, кількість і наліпки.</p>
+    <p>Код має бути такий самий, як у програмі: <b class="linkcode">${hash.slice(0, 6).toUpperCase()}</b></p>
+    <p class="hint">Якщо ви не натискали «Передавати на сайт» у програмі, скасуйте.</p>
+    <div class="row"><button class="btn primary" id="cn-ok">Підключити</button><button class="btn ghost" data-close>Скасувати</button></div>`,
+  (bg, close) => {
+    $("#cn-ok", bg).onclick = async () => {
+      $("#cn-ok", bg).disabled = true;
+      let r = null;
+      try { r = await (await fetch("/api/app-link", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ hash }) })).json(); } catch { /* нижче */ }
+      close();
+      if (r?.ok) {
+        toast("Програму підключено");
+        // програма надішле список за хвилину-дві — підтягуємо, щойно він з'явиться
+        for (const s of [45, 90, 150, 240]) setTimeout(() => steamSync(true), s * 1000);
+      } else if (r?.error === "auth") {
+        store.set("connect_wait", { hash, t: Date.now() / 1000 });
+        store.set("steam_login", null); renderSteamBox(); route();
+        toast("Увійдіть через Steam ще раз, і підключення продовжиться");
+      } else toast("Не вдалося підключити, спробуйте ще раз");
+    };
+  });
+}
+async function disconnectApp() {
+  let r = null;
+  try { r = await (await fetch("/api/app-link", { method: "DELETE" })).json(); } catch { /* нижче */ }
+  toast(r?.ok ? "Програму відключено" : "Не вдалося відключити, спробуйте ще раз");
+  if (r?.ok) steamSync(true);
 }
 
 // Посилання #/add/["назва","назва"] — додати кілька скінів одразу. Без підтвердження нічого не додається,
@@ -189,7 +235,7 @@ async function steamSync(force = false) {
     const nowS = Math.floor(Date.now() / 1000);
     // t — коли Steam справді віддав список (а не коли його показав браузер), checked — коли ми питали востаннє
     store.set("steam_sync", { t: Number(res.ts) || nowS, checked: nowS, ok: true, count: m.total, stale: !!res.stale,
-      hidden: Math.max(0, parseInt(res.hidden) || 0) });
+      hidden: Math.max(0, parseInt(res.hidden) || 0), app: Number(res.app?.ts) || null });
     if (m.added && last?.ok) toast(`Нові предмети в інвентарі: ${m.added}`);
   }
   if (res?.pending) {
@@ -245,7 +291,7 @@ function mergeInventory(counts, stickers = {}) {
 
 // ================================================================== маршрути
 
-const PAGES = { login: pageLogin, add: pageAddList, market: pageMarket, movers: pageMovers, item: pageItem, my: pageMy, watch: pageWatch,
+const PAGES = { login: pageLogin, connect: pageConnect, add: pageAddList, market: pageMarket, movers: pageMovers, item: pageItem, my: pageMy, watch: pageWatch,
   cases: pageCases, compare: pageCompare, tools: pageTools, deals: pageDeals };
 
 function route() {
@@ -669,7 +715,7 @@ function myNotice() {
   // скільки прихованих ще не додано вручну
   const known = store.get("my", []).reduce((t, x) => t + (x.source === "steam" ? x.pend || 0 : x.qty), 0);
   const left = (s?.hidden || 0) - known;
-  if (left > 0) return `<div class="note-bar"><div class="grow" style="flex:1"><b>Steam ховає від сайтів ще ${left} шт. з вашого інвентаря.</b> <span>Зазвичай це скіни під захистом обміну. Додайте їх самі, щоб вони рахувались уже зараз: коли Steam їх відкриє, двічі не порахується.</span></div><button class="btn sm" id="b-hidden">+ Додати прихований</button></div>`;
+  if (left > 0) return `<div class="note-bar"><div class="grow" style="flex:1"><b>Steam ховає від сайтів ще ${left} шт. з вашого інвентаря.</b> <span>${s.app ? "Програма на ПК надішле їх, щойно оновить інвентар." : `Програма для Windows бачить їх сама: у ній відкрийте «Мої скіни» → «Передавати на сайт».`}</span> ${s.app ? "" : `<a href="${APP_URL}" target="_blank" rel="noopener noreferrer">Завантажити програму ↗</a>`}</div><button class="btn sm" id="b-hidden">+ Додати прихований</button></div>`;
   return "";
 }
 
@@ -700,7 +746,7 @@ async function pageMy() {
      <div class="grid chart-card"><div class="card"><h3>Вартість портфеля <small id="pchart-sub"></small></h3><div class="chart-box" id="pchart" style="height:270px"></div></div>
      <div class="card" id="sellpanel"></div></div>
      <div class="card flush mt mytbl" id="tbl"></div>
-     ${loggedIn() ? `<p class="hint mt"><span>Скіни під захистом обміну (7 днів) Steam показує лише власнику. Коли захист закінчиться, скін з’явиться тут сам, але Steam інколи відкриває його із запізненням. Щоб не чекати, додайте скін кнопкою «+ Додати вручну».</span></p>` : ""}` + foot();
+     ${loggedIn() ? `<p class="hint mt"><span>Скіни під захистом обміну (7 днів) Steam показує лише власнику. Коли захист закінчиться, скін з’явиться тут сам, але Steam інколи відкриває його із запізненням. Щоб не чекати, підключіть програму для Windows або додайте скін кнопкою «+ Додати вручну».</span></p>` : ""}` + foot();
   $("#b-add").onclick = () => myDialog(null, route);
   $("#b-hidden")?.addEventListener("click", () => myDialog(null, route));
   const pickSrc = v => { store.set("my_src", v); route(); };
