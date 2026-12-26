@@ -6,7 +6,7 @@ import {
 } from "./data.js";
 import { seriesFor, resolvePeriod, change, priceAt, points, sumPoints, addDays, dayOf } from "./period.js";
 import { lang, setLang, startI18n } from "./i18n.js";
-import { DEFAULT_FEES, sellOptions, dealVerdict, tradeup, nextRarity, RARITY_ORDER, fifoPnl, watchStatus } from "./calc.js";
+import { DEFAULT_FEES, TRADE_SITES, sellOptions, dealVerdict, tradeup, nextRarity, RARITY_ORDER, fifoPnl, watchStatus } from "./calc.js";
 import {
   esc, $, $$, itemHref, toast, photo, nameCell, chg, spark, lineChart, autocomplete, modal, sortableTable,
 } from "./ui.js";
@@ -31,7 +31,7 @@ async function init() {
   }
   loadRate();
   const d = new Date(S.ts * 1000);
-  $("#status").innerHTML = `<span class="live"></span><div>Ціни оновлено <b>${d.toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</b><br>${S.rows.length.toLocaleString("uk-UA")} предметів · 11 маркетів</div>`;
+  $("#status").innerHTML = `<span class="live"></span><div>Ціни оновлено <b>${d.toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</b><br>${S.rows.length.toLocaleString("uk-UA")} предметів · ${S.markets.length} маркетів</div>`;
   addEventListener("hashchange", route);
   route();
   checkWatch();
@@ -312,7 +312,7 @@ const ROUTE = { last: null };
 
 const head = (title, sub = "", right = "") =>
   `<div class="page-head"><div class="ttl"><h1>${title}</h1>${sub ? `<div class="sub">${sub}</div>` : ""}</div><div class="grow"></div>${right ? `<div class="tools">${right}</div>` : ""}</div>`;
-const foot = () => `<footer class="foot">Ціни з 11 маркетів оновлюються щогодини. Це не фінансова порада.</footer>`;
+const foot = () => `<footer class="foot">Ціни з ${S.markets.length} маркетів оновлюються щогодини. Це не фінансова порада.</footer>`;
 const priceCell = (v, m) => `<div class="pricecell"><b>${money(v)}</b><small>${m ? esc(MARKET_TITLES[m] || m) : ""}</small></div>`;
 const marketsCount = r => r.p.filter(Boolean).length;
 const kpi = (cap, val, note, c = "") => `<div class="card kpi"><div class="cap">${cap}</div><div class="val ${c}">${val}</div><div class="note">${note}</div></div>`;
@@ -348,7 +348,7 @@ function valueOf(r, src) {
 /** Вибір ціни: список маркетів, у кожного — «Купити» і «Продати». total(src) — сума для підказки. */
 function srcPicker(host, value, onPick, total = null) {
   const fmt = src => (total ? money(total(src)) : "");
-  const markets = S.markets.filter(m => !["csmoney", "lootfarm"].includes(m));
+  const markets = S.markets.filter(m => !TRADE_SITES.includes(m));
   host.innerHTML = `<div class="picker"><button class="input picker-btn" type="button"><span class="pk-l">Рахувати за</span><b>${esc(srcTitle(value))}</b><i>▾</i></button>
     <div class="picker-menu">
       ${GENERAL_SRC.map(([k, t, n]) => `<a class="pk-opt ${k === value ? "on" : ""}" data-src="${k}"><span><b>${t}</b><small>${n}</small></span><em>${fmt(k)}</em></a>`).join("")}
@@ -383,7 +383,7 @@ function pageMarket() {
   const rarities = [...new Set((S.tables.rarities || []).map(r => r.split("|")[0]))];
   const st = store.get("market_filters", {});
   const sort = SORTS.some(s => s[0] === st.sort) ? st.sort : "best:desc";
-  app.innerHTML = head("Ринок", `${S.rows.length.toLocaleString("uk-UA")} предметів · найдешевше купити й найдорожче продати на 11 маркетах`,
+  app.innerHTML = head("Ринок", `${S.rows.length.toLocaleString("uk-UA")} предметів · найдешевше купити й найдорожче продати на ${S.markets.length} маркетах`,
     `<label class="row" style="gap:8px"><span class="muted">Сортувати</span>${select("sort", SORTS, sort)}</label>`) + `
     <div class="card"><div class="filters">
       <input class="input search" id="q" placeholder="Пошук: AK-47 Redline, Butterfly, Kilowatt…" autocomplete="off">
@@ -808,7 +808,7 @@ async function pageMy() {
       : kChange("Відколи у вас", since));
   };
   const top = [...items].sort((a, b) => (b.r.ref || 0) - (a.r.ref || 0))[0];
-  const offers = S.markets.filter(m => !["csmoney", "lootfarm"].includes(m)).map(m => [m, sellNet(top.r, m)]).filter(([, v]) => v).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  const offers = S.markets.filter(m => !TRADE_SITES.includes(m)).map(m => [m, sellNet(top.r, m)]).filter(([, v]) => v).sort((a, b) => b[1] - a[1]).slice(0, 6);
   const maxO = offers[0]?.[1] || 1;
   $("#sellpanel").innerHTML = `<h3>Де продати дорожче <small>на руки, в ордер на купівлю</small></h3><div class="name" style="margin-bottom:16px;min-width:0">${photo(top.name)}<div><div class="nm">${esc(top.name)}</div><div class="sub2">найдорожчий у вас</div></div></div>
     <div class="bars">${offers.map(([m, v], k) => `<div class="b"><span>${MARKET_TITLES[m]}</span><div class="track"><div class="fill" style="width:${v / maxO * 100}%;${k ? "opacity:.45" : ""}"></div></div><span class="${k ? "" : "up"}">${money(v)}</span></div>`).join("") || `<div class="muted">Пропозицій немає</div>`}</div>`;

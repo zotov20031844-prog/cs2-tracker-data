@@ -1,6 +1,8 @@
 // Дані: ціни, опис предметів, історія. Усе береться з безкоштовного збирача на GitHub
 // (гілка data репозиторію cs2-tracker-data), який оновлюється щогодини.
 
+import { TRADE_SITES } from "./calc.js";
+
 const params = new URLSearchParams(location.search);
 // ?data=./шлях/ — лише відносний шлях (для локальних тестів), чужі адреси ігноруються.
 export const DATA = (/^\.\/[\w./-]*$/.test(params.get("data") || "") && params.get("data")) ||
@@ -10,14 +12,16 @@ export const MARKET_TITLES = {
   skinport: "Skinport", csgomarket: "Market.CSGO", buff163: "BUFF163", csfloat: "CSFloat",
   c5game: "C5Game", youpin: "YouPin898", csgoempire: "CSGOEmpire", csmoney: "CS.MONEY",
   waxpeer: "Waxpeer", lisskins: "LIS-SKINS", lootfarm: "LOOT.FARM",
+  dmarket: "DMarket", whitemarket: "White.Market", cstrade: "CS.TRADE",
 };
-export const MARKET_KIND = { csmoney: "обмінник", lootfarm: "обмінник", lisskins: "магазин", csgoempire: "P2P" };
-export const TRADE_SITES = ["csmoney", "lootfarm"];
+export const MARKET_KIND = { csmoney: "обмінник", lootfarm: "обмінник", cstrade: "обмінник", lisskins: "магазин", csgoempire: "P2P" };
 export const MARKET_LINKS = {
   skinport: n => `https://skinport.com/market?search=${encodeURIComponent(n)}`,
   csgomarket: n => `https://market.csgo.com/en/?search=${encodeURIComponent(n)}`,
   csfloat: n => `https://csfloat.com/search?market_hash_name=${encodeURIComponent(n)}`,
   buff163: n => `https://buff.163.com/market/csgo#tab=selling&page_num=1&search=${encodeURIComponent(n)}`,
+  dmarket: n => `https://dmarket.com/ingame-items/item-list/csgo-skins?title=${encodeURIComponent(n)}`,
+  whitemarket: n => `https://white.market/item?appId=730&nameHash=${encodeURIComponent(n)}`,
 };
 export const WEARS = ["Factory New", "Minimal Wear", "Field-Tested", "Well-Worn", "Battle-Scarred"];
 export const WEAR_UA = { "Factory New": "Прямо з заводу", "Minimal Wear": "Після мін. використання",
@@ -54,7 +58,7 @@ async function getGz(path) {
 }
 
 export async function loadAll(onStep) {
-  onStep?.("Завантажую ціни з 11 маркетів…");
+  onStep?.("Завантажую ціни з маркетів…");
   const [items, images] = await Promise.all([getGz("web/items.json.gz"), getGz("images.json.gz").catch(() => null)]);
   onStep?.("Готую таблиці…");
   S.ts = items.ts; S.markets = items.markets; S.orderMarkets = items.order_markets; S.days = items.days || 0;

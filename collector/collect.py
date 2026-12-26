@@ -127,6 +127,60 @@ def collect_lootfarm():
     return ["price", "offers"], result
 
 
+def collect_whitemarket():
+    # Відкритий файл для партнерів: https://api.white.market/docs_partner/5-skins-buy/prices.html
+    data = get_json("https://export.white.market/v1/prices/730.json", {"User-Agent": UA})
+    result = {}
+    for it in data or []:
+        name, price = it.get("market_hash_name"), num(it.get("price"))
+        if name and price:
+            result[name] = [price, int(it.get("market_product_count") or 0)]
+    return ["price", "offers"], result
+
+
+def collect_cstrade():
+    # Відкритий файл для розробників: https://cs.trade/developers
+    # "price" — ціна для обміну (завищена приблизно на 40%), "store_price" — ціна за гроші; беремо другу
+    data = get_json("https://cdn.cs.trade/developer/api/prices_CSGO", {"User-Agent": UA})
+    result = {}
+    for name, it in (data or {}).items():
+        have = int(it.get("have") or 0)
+        price = num(it.get("available_lowest_store_price")) or num(it.get("store_price"))
+        if have > 0 and price:   # лише те, що справді є в наявності
+            result[name] = [price, have]
+    return ["price", "offers"], result
+
+
+DMARKET_URL = "https://api.dmarket.com/marketplace-api/v1/aggregated-prices"
+DMARKET_MAX_PAGES = 100   # запобіжник; зараз вистачає приблизно 40 сторінок по 1000 предметів
+
+
+def collect_dmarket():
+    result = {}
+    cursor = ""
+    for _page in range(DMARKET_MAX_PAGES):
+        body = {"filter": {"game": "a8db"}, "limit": "1000", "cursor": cursor}
+        for attempt in range(1, 4):
+            response = requests.post(DMARKET_URL, json=body, headers={"User-Agent": UA}, timeout=TIMEOUT)
+            if response.status_code != 429 or attempt == 3:
+                break
+            time.sleep(5 * attempt)
+        response.raise_for_status()
+        data = response.json()
+        for it in data.get("aggregatedPrices") or []:
+            # ціни в центах; "0" означає, що пропозицій або ордерів немає
+            price = num((it.get("offerBestPrice") or {}).get("Amount"))
+            order = num((it.get("orderBestPrice") or {}).get("Amount"))
+            if it.get("title") and price:
+                result[it["title"]] = [num(price / 100), int(it.get("offerCount") or 0),
+                                       num(order / 100) if order else None]
+        cursor = data.get("nextCursor")
+        if not cursor:
+            return ["price", "offers", "buy_order"], result
+        time.sleep(0.3)       # ліміт DMarket без ключа — кілька запитів на секунду
+    raise RuntimeError("DMarket: забагато сторінок, список неповний")
+
+
 # Відкриті файли цін від розширення CSGO Trader (prices.csgotrader.app) — без ключів
 CSGOTRADER = "https://prices.csgotrader.app/latest/{}.json"
 
@@ -169,6 +223,9 @@ COLLECTORS = {
     "waxpeer": collect_waxpeer,
     "lisskins": collect_lisskins,
     "lootfarm": collect_lootfarm,
+    "dmarket": collect_dmarket,
+    "whitemarket": collect_whitemarket,
+    "cstrade": collect_cstrade,
 }
 
 

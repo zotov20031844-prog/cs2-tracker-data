@@ -3,8 +3,9 @@
 Щогодинний збір цін CS2 для програми **CS2 Skin Tracker**.
 
 - `collector/collect.py` — завантажує ціни з багатьох маркетів (лише відкриті джерела, без ключів API):
-  Skinport, Market.CSGO, BUFF163, CSFloat, C5Game, YouPin, CSGOEmpire, CS.MONEY, Waxpeer, LIS-SKINS, Loot.farm.
-  BUFF163, CSFloat, C5Game і Market.CSGO мають ще й `buy_order` — найвищий ордер на купівлю
+  Skinport, Market.CSGO, BUFF163, CSFloat, C5Game, YouPin, CSGOEmpire, CS.MONEY, Waxpeer, LIS-SKINS, Loot.farm,
+  DMarket, White.Market, CS.TRADE.
+  BUFF163, CSFloat, C5Game, DMarket і Market.CSGO мають ще й `buy_order` — найвищий ордер на купівлю
   (скільки дадуть, якщо продати миттєво). Ціни BUFF163/CSFloat/C5Game/YouPin/CSGOEmpire/CS.MONEY
   беруться з відкритих файлів розширення CSGO Trader (prices.csgotrader.app).
 - `.github/workflows/collect.yml` — запускає збирач щогодини в GitHub Actions.

@@ -1,7 +1,7 @@
 """Легкі файли для сайту CS2 Tracker (папка web/ у гілці data).
 
 Сайт працює прямо в браузері, без сервера, тому йому потрібні невеликі готові файли:
-  web/items.json.gz        — усі предмети: ціни на 11 маркетах, ордери, зміни 24г/7д/30д, міні-графік;
+  web/items.json.gz        — усі предмети: ціни на всіх маркетах, ордери, зміни 24г/7д/30д, міні-графік;
   web/hourly.json.gz       — погодинна «ринкова ціна» за 3 дні (службовий файл для змін за 24 год);
   web/hist/<00..ff>.json.gz — історія кожного предмета: по днях і погодинно за 3 дні
                              (256 частин, сайт завантажує лише одну потрібну).
@@ -15,8 +15,9 @@ import os
 import statistics
 
 MARKETS = ["skinport", "csgomarket", "buff163", "csfloat", "c5game", "youpin",
-           "csgoempire", "csmoney", "waxpeer", "lisskins", "lootfarm"]
-ORDER_MARKETS = ["csgomarket", "buff163", "csfloat", "c5game"]
+           "csgoempire", "csmoney", "waxpeer", "lisskins", "lootfarm",
+           "dmarket", "whitemarket", "cstrade"]
+ORDER_MARKETS = ["csgomarket", "buff163", "csfloat", "c5game", "dmarket"]
 REF_MARKETS = ["skinport", "csgomarket", "buff163", "csfloat", "c5game", "youpin"]
 HIST_SERIES = ["ref", "skinport", "csgomarket", "csfloat"]
 HOURLY_KEEP = 72          # годин у web/hourly.json.gz
