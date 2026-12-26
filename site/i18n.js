@@ -96,11 +96,10 @@ const W = {
   "— отримаєте": "— you get", "Дорожче за звичайне": "Pricier than normal", "Інвентар оновлено": "Inventory updated",
   "Ціни оновлено": "Prices updated", "Виберіть спосіб": "Choose a method", "або": "or", "від": "from",
   "магазин": "store", "обмінник": "trade site", "для продавця, можна змінити": "for the seller, editable",
-  "своя ціна, $": "own price, $", "ціни з 11 маркетів": "prices from 11 markets", "Вкажіть float": "Enter float",
+  "своя ціна, $": "own price, $", "Завантажую ціни з маркетів…": "Loading market prices…", "ціни з 14 маркетів": "prices from 14 markets", "Вкажіть float": "Enter float",
   "Порівняйте маркети": "Compare markets", "Дивіться результат": "See the result", "Додайте 10 скінів": "Add 10 skins",
   "🏆 Найвигідніше:": "🏆 Best:",
   // довгі пояснення
-  "Ціни з 11 маркетів оновлюються щогодини. Це не фінансова порада.": "Prices from 11 markets update hourly. Not financial advice.",
   "Лише ліквідні скіни від $1, які є на 5+ маркетах і регулярно продаються": "Only liquid skins from $1 listed on 5+ markets and selling regularly",
   "Скіни, які хочете купити, і цільові ціни": "Skins you want to buy and your target prices",
   "Сайт перевіряє цілі щоразу, коли ви його відкриваєте. Для сповіщень 24/7 — програма для Windows/Mac.": "The site checks targets each time you open it. For 24/7 alerts use the Windows/Mac app.",
@@ -138,8 +137,9 @@ const P = [
   [/^від (\$[\d.,\s]+|₴[\d.,\s]+)$/, (m, v) => `from ${v}`],
   [/^від ([\d.,\s]+ ₴)$/, (m, v) => `from ${v}`],
   [/^Показати ще \((\d+)\)$/, (m, n) => `Show more (${n})`],
-  [/^([\d\s]+) предметів · 11 маркетів$/, (m, n) => `${n} items · 11 markets`],
-  [/^([\d\s]+) предметів · найдешевше купити й найдорожче продати на 11 маркетах$/, (m, n) => `${n} items · cheapest buy and best sell on 11 markets`],
+  [/^([\d\s]+) предметів · (\d+) маркетів$/, (m, n, k) => `${n} items · ${k} markets`],
+  [/^Ціни з (\d+) маркетів оновлюються щогодини\. Це не фінансова порада\.$/, (m, k) => `Prices from ${k} markets update hourly. Not financial advice.`],
+  [/^([\d\s]+) предметів · найдешевше купити й найдорожче продати на (\d+) маркетах$/, (m, n, k) => `${n} items · cheapest buy and best sell on ${k} markets`],
   [/^Нові предмети в інвентарі: (\d+)$/, (m, n) => `New items in inventory: ${n}`],
   [/^комісія (\d+)%$/, (m, n) => `fee ${n}%`],
   [/^з (\d{2}\.\d{2}\.\d{4})$/, (m, d) => `since ${d}`],
@@ -221,5 +221,5 @@ export function startI18n() {
       else r.addedNodes.forEach(walk);
     }
   }).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["placeholder", "title", "label"] });
-  const tt = document.title; if (/Ціни на скіни/.test(tt)) document.title = "CS2 Tracker — CS2 skin prices from 11 markets";
+  const tt = document.title; if (/Ціни на скіни/.test(tt)) document.title = "CS2 Tracker — CS2 skin prices from 14 markets";
 }

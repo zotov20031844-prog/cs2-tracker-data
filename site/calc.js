@@ -1,8 +1,9 @@
 // Розрахунки (перенесено 1-в-1 з core/calc.py програми).
 
 export const DEFAULT_FEES = { skinport: .08, csgomarket: .05, buff163: .025, csfloat: .02, c5game: .01,
-  youpin: .01, csgoempire: 0, waxpeer: .06, lisskins: .05 };
-export const TRADE_SITES = ["csmoney", "lootfarm"];
+  youpin: .01, csgoempire: 0, waxpeer: .06, lisskins: .05,
+  dmarket: .05, whitemarket: .05 };
+export const TRADE_SITES = ["csmoney", "lootfarm", "cstrade"];
 
 export const netAfterFee = (price, fee) => (price == null ? null : Math.round(price * (1 - (fee || 0)) * 100) / 100);
 
